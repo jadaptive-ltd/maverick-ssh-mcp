@@ -64,6 +64,11 @@ class McpToolsetSshConnectGateTest {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> properties = (Map<String, Object>) sshConnect.inputSchema().get("properties");
                 assertTrue(properties.containsKey("confirm"));
+                assertTrue(properties.containsKey("idleConnectionTimeoutSeconds"));
+                @SuppressWarnings("unchecked")
+                Map<String, Object> idleTimeout =
+                        (Map<String, Object>) properties.get("idleConnectionTimeoutSeconds");
+                assertTrue(idleTimeout.containsKey("minimum"));
             }
         }
     }

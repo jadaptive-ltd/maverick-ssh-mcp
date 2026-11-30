@@ -109,7 +109,7 @@ final class McpToolset {
 
         spec.toolCall(tool("ssh_connect", "Open an SSH connection and return a handle.",
                 """
-                {"type":"object","required":["host","username"],"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"password":{"type":"string"},"privateKeyPath":{"type":"string"},"privateKeyPassphrase":{"type":"string"},"keyboardInteractivePassword":{"type":"boolean","default":false},"connectTimeoutMs":{"type":"integer","default":30000},"sshTeamEnabled":{"type":"boolean","default":true},"fallbackAuthentication":{"type":"boolean","default":true},"sshTeamServer":{"type":"string"},"sshTeamIgnoreSslTrust":{"type":"boolean","default":false},"sshTeamCertificateType":{"type":"string","default":"ED25519"},"sshTeamTimezone":{"type":"string"},"confirm":{"type":"boolean","default":false}}}
+                {"type":"object","required":["host","username"],"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"password":{"type":"string"},"privateKeyPath":{"type":"string"},"privateKeyPassphrase":{"type":"string"},"keyboardInteractivePassword":{"type":"boolean","default":false},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0,"description":"Override the established SSH connection idle timeout in seconds. Use 0 to disable it."},"sshTeamEnabled":{"type":"boolean","default":true},"fallbackAuthentication":{"type":"boolean","default":true},"sshTeamServer":{"type":"string"},"sshTeamIgnoreSslTrust":{"type":"boolean","default":false},"sshTeamCertificateType":{"type":"string","default":"ED25519"},"sshTeamTimezone":{"type":"string"},"confirm":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, request, args -> sshConnect(args, registry, sshTeamService)));
 
@@ -488,6 +488,12 @@ final class McpToolset {
             String privateKeyPassphrase = stringArg(args, "privateKeyPassphrase", false);
             boolean keyboardInteractivePassword = boolArg(args, "keyboardInteractivePassword", false);
             int connectTimeoutMs = intArg(args, "connectTimeoutMs", 30000);
+            Integer idleConnectionTimeoutSeconds = args.containsKey("idleConnectionTimeoutSeconds")
+                    ? intArg(args, "idleConnectionTimeoutSeconds", 0)
+                    : null;
+            if (idleConnectionTimeoutSeconds != null && idleConnectionTimeoutSeconds < 0) {
+                return error("ssh_connect requires idleConnectionTimeoutSeconds >= 0");
+            }
             boolean sshTeamEnabled = boolArg(args, "sshTeamEnabled", true);
             boolean fallbackAuthentication = boolArg(args, "fallbackAuthentication", true);
             String sshTeamServer = stringArg(args, "sshTeamServer", false);
@@ -502,6 +508,7 @@ final class McpToolset {
             
             
             builder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
+            applyIdleConnectionTimeout(builder, idleConnectionTimeoutSeconds);
 
             boolean sshTeamCertAttempted = false;
             if (sshTeamEnabled && sshTeamService.isRegistered(sshTeamServer)) {
@@ -541,6 +548,7 @@ final class McpToolset {
                             .withUsername(username)
                             .withConnectTimeout(Duration.ofMillis(connectTimeoutMs));
                     fallbackBuilder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
+                    applyIdleConnectionTimeout(fallbackBuilder, idleConnectionTimeoutSeconds);
                     if (password != null) {
                         fallbackBuilder.withPassword(password);
                     }
@@ -572,6 +580,14 @@ final class McpToolset {
         }
         catch (Exception e) {
             return error("ssh_connect failed: " + e.getMessage());
+        }
+    }
+
+    private static void applyIdleConnectionTimeout(SshClientBuilder builder,
+            Integer idleConnectionTimeoutSeconds) {
+        if (idleConnectionTimeoutSeconds != null) {
+            builder.onConfigure(context ->
+                    context.setIdleConnectionTimeoutSeconds(idleConnectionTimeoutSeconds));
         }
     }
 
