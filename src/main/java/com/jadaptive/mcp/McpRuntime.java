@@ -4,7 +4,10 @@ import java.io.IOException;
 import java.time.Duration;
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.Objects;
 import java.util.ServiceLoader;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.jadaptive.mcp.oauth.FormOAuthAuthorizationProvider;
 import com.jadaptive.mcp.oauth.McpOAuthServlet;
@@ -55,6 +58,9 @@ public final class McpRuntime implements AutoCloseable {
     private final UpdateService updateService;
     private final boolean updateChecksEnabled;
 
+    private Consumer<ServletContextHandler> httpContextCustomizer;
+    private Predicate<String> additionalBearerTokenValidator;
+    private boolean started;
     private McpSyncServer mcpServer;
     private Server httpServer;
     private McpOAuthServlet oauthServlet;
@@ -118,7 +124,34 @@ public final class McpRuntime implements AutoCloseable {
         this.updateChecksEnabled = updateChecksEnabled;
     }
 
-    public void start() throws Exception {
+    /**
+     * Registers trusted code that can attach servlets, filters, or a session
+     * handler to the runtime-owned root HTTP context before it starts.
+     */
+    public synchronized McpRuntime setHttpContextCustomizer(
+            Consumer<ServletContextHandler> httpContextCustomizer) {
+        ensureNotStarted();
+        this.httpContextCustomizer = Objects.requireNonNull(
+                httpContextCustomizer, "httpContextCustomizer");
+        return this;
+    }
+
+    /**
+     * Registers an additional MCP bearer-token validator. The predicate receives
+     * only the bearer token and should read embedding-owned state if rotation is
+     * required.
+     */
+    public synchronized McpRuntime setAdditionalBearerTokenValidator(
+            Predicate<String> additionalBearerTokenValidator) {
+        ensureNotStarted();
+        this.additionalBearerTokenValidator = Objects.requireNonNull(
+                additionalBearerTokenValidator, "additionalBearerTokenValidator");
+        return this;
+    }
+
+    public synchronized void start() throws Exception {
+        ensureNotStarted();
+        started = true;
         updateService.start(updateChecksEnabled);
         if (mode == Mode.STDIO) {
             StdioServerTransportProvider transport = new StdioServerTransportProvider(mcpJsonMapper);
@@ -148,13 +181,17 @@ public final class McpRuntime implements AutoCloseable {
             context.addServlet(oauthHolder, "/oauth/*");
             context.addServlet(oauthHolder, "/.well-known/*");
         }
-        if (mcpToken != null || oauthServlet != null) {
+        if (mcpToken != null || oauthServlet != null || additionalBearerTokenValidator != null) {
             context.addFilter(
-                    new FilterHolder(new BearerTokenFilter(mcpToken, oauthServlet)),
+                    new FilterHolder(new BearerTokenFilter(
+                            mcpToken, oauthServlet, additionalBearerTokenValidator)),
                     normalizedEndpoint() + "/*",
                     EnumSet.of(DispatcherType.REQUEST));
         }
         context.addServlet(new ServletHolder(transport), normalizedEndpoint() + "/*");
+        if (httpContextCustomizer != null) {
+            httpContextCustomizer.accept(context);
+        }
         httpServer.setHandler(context);
         httpServer.start();
     }
@@ -206,6 +243,12 @@ public final class McpRuntime implements AutoCloseable {
             }
             catch (Exception ignored) {
             }
+        }
+    }
+
+    private void ensureNotStarted() {
+        if (started) {
+            throw new IllegalStateException("McpRuntime embedding configuration cannot be changed after start");
         }
     }
 
@@ -266,12 +309,19 @@ public final class McpRuntime implements AutoCloseable {
 
     private static final class BearerTokenFilter implements Filter {
 
+        private static final System.Logger LOGGER =
+                System.getLogger(BearerTokenFilter.class.getName());
         private final String expectedToken;
         private final McpOAuthServlet oauthServlet;
+        private final Predicate<String> additionalValidator;
 
-        private BearerTokenFilter(String token, McpOAuthServlet oauthServlet) {
+        private BearerTokenFilter(
+                String token,
+                McpOAuthServlet oauthServlet,
+                Predicate<String> additionalValidator) {
             this.expectedToken = token;
             this.oauthServlet = oauthServlet;
+            this.additionalValidator = additionalValidator;
         }
 
         @Override
@@ -298,7 +348,19 @@ public final class McpRuntime implements AutoCloseable {
                     : null;
             boolean staticTokenAccepted = expectedToken != null && expectedToken.equals(bearerToken);
             boolean oauthTokenAccepted = oauthServlet != null && oauthServlet.acceptsAccessToken(bearerToken);
-            if (!staticTokenAccepted && !oauthTokenAccepted) {
+            boolean additionalTokenAccepted = false;
+            if (!staticTokenAccepted && !oauthTokenAccepted
+                    && additionalValidator != null && bearerToken != null && !bearerToken.isEmpty()) {
+                try {
+                    additionalTokenAccepted = additionalValidator.test(bearerToken);
+                }
+                catch (RuntimeException ignored) {
+                    LOGGER.log(System.Logger.Level.WARNING,
+                            "Additional bearer-token validator failed; request rejected");
+                    additionalTokenAccepted = false;
+                }
+            }
+            if (!staticTokenAccepted && !oauthTokenAccepted && !additionalTokenAccepted) {
                 httpResponse.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 String challenge = "Bearer";
                 if (oauthServlet != null) {

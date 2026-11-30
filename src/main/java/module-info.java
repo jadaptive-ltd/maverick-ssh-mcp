@@ -14,7 +14,7 @@ module com.jadaptive.mcp {
 	requires jetty.servlet.api;
 	requires org.eclipse.jetty.server;
 	requires transitive com.sshteam.lib;
-	requires org.eclipse.jetty.servlet;
+	requires transitive org.eclipse.jetty.servlet;
 	requires io.modelcontextprotocol.sdk.mcp.core;
 	requires uk.co.bithatch.artifactversion;
 	exports com.jadaptive.mcp;

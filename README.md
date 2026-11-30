@@ -130,3 +130,30 @@ MCP_TOKEN=replace-with-token \
 For a reverse proxy or published URL, set the externally visible origin with `--oauth-issuer` or `MCP_OAUTH_ISSUER`. It must be the origin clients use to reach the server, for example `https://mcp.example.com`.
 
 Custom authentication flows can implement `com.jadaptive.mcp.oauth.OAuthAuthorizationProvider` and pass it to the public `McpRuntime` constructor. The provider owns the interactive UI or external identity-provider redirects; the runtime continues to own OAuth registration, PKCE, authorization codes and access tokens.
+
+## Embedding HTTP extensions
+
+A trusted Java embedding application can customize the runtime-owned root HTTP
+context before startup:
+
+```java
+runtime.setHttpContextCustomizer(context ->
+        context.addServlet(new ServletHolder(new StatusServlet()), "/status"));
+runtime.setAdditionalBearerTokenValidator(
+        token -> activeTokens.get().contains(token));
+runtime.start();
+```
+
+The customizer is invoked only for HTTP mode, before the Jetty server starts. It
+may attach application-owned servlets, filters, or a session handler. It must be
+reserved for trusted in-process code because it has access to the root
+`ServletContextHandler`; the runtime still owns the connector and server
+lifecycle.
+
+The additional bearer-token validator applies only to the configured MCP HTTP
+endpoint. Its result is ORed with the existing static `MCP_TOKEN` and OAuth
+access-token checks. Missing credentials, rejection, and validator exceptions
+remain HTTP 401 responses. The predicate receives only the extracted bearer
+token, never the HTTP request; it may read caller-owned mutable state to support
+token rotation. Both extension settings must be configured before `start()` and
+cannot be changed afterward.
