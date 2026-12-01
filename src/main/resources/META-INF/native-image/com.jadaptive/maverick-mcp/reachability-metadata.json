@@ -618,6 +618,30 @@
       "allDeclaredFields": true
     },
     {
+      "type": "io.modelcontextprotocol.spec.McpSchema$ListRootsResult",
+      "allPublicConstructors": true,
+      "allDeclaredConstructors": true,
+      "allPublicMethods": true,
+      "allDeclaredMethods": true,
+      "allPublicFields": true,
+      "allDeclaredFields": true
+    },
+    {
+      "type": "io.modelcontextprotocol.spec.McpSchema$Root",
+      "allPublicConstructors": true,
+      "allDeclaredConstructors": true,
+      "allPublicMethods": true,
+      "allDeclaredMethods": true,
+      "allPublicFields": true,
+      "allDeclaredFields": true
+    },
+    {
+      "type": "io.modelcontextprotocol.spec.McpSchema$PaginatedRequest",
+      "allDeclaredConstructors": true,
+      "allDeclaredMethods": true,
+      "allDeclaredFields": true
+    },
+    {
       "type": "io.modelcontextprotocol.spec.McpSchema$Annotations",
       "allPublicConstructors": true,
       "allDeclaredConstructors": true,
