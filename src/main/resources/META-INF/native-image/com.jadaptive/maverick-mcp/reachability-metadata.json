@@ -33,7 +33,7 @@
       ]
     },
     {
-      "type": "com.jadaptive.mcp.SshTeamDeviceStore$DefaultsRecord",
+      "type": "com.jadaptive.mcp.AbstractDeviceStore$DefaultsRecord",
       "fields": [
         {
           "name": "defaultServer"
@@ -47,7 +47,7 @@
       ]
     },
     {
-      "type": "com.jadaptive.mcp.SshTeamDeviceStore$StoredCredentials",
+      "type": "com.jadaptive.mcp.AbstractDeviceStore$StoredCredentials",
       "fields": [
         {
           "name": "accessToken"
