@@ -1,0 +1,43 @@
+package com.jadaptive.mcp;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/** Trusted delivery channel for human interaction with an SSH authentication attempt. */
+public interface InteractionProvider {
+    String name();
+
+    AutoCloseable start(Requests requests) throws IOException;
+
+    default String userInstruction(String requestId) {
+        return "Complete authentication through the configured interaction provider.";
+    }
+
+    default Optional<String> userCommand(String requestId) {
+        return Optional.empty();
+    }
+
+    /** The trusted provider may inspect each challenge and submit responses until its expiry. */
+    interface Requests {
+        List<Challenge> pending();
+        Optional<Challenge> find(String requestId);
+        boolean respond(String requestId, String challengeId, Map<String, String> values, Retention retention);
+        boolean cancel(String requestId);
+    }
+
+    enum Retention { ONCE, SESSION, SAVED }
+
+    record Field(String id, String label, boolean masked) {}
+
+    record Challenge(String requestId, String challengeId, String status, String method,
+            String host, int port, String username, String hostFingerprint, Instant expiresAt,
+            List<Field> fields, List<Retention> retentionOptions, boolean saveFailed) {
+        public Challenge {
+            fields = List.copyOf(fields);
+            retentionOptions = List.copyOf(retentionOptions);
+        }
+    }
+}

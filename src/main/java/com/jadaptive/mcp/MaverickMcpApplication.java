@@ -11,7 +11,7 @@ import picocli.CommandLine.IVersionProvider;
 import picocli.CommandLine.Option;
 import uk.co.bithatch.artifactversion.ArtifactVersion;
 
-@Command(name = "maverick-mcp", mixinStandardHelpOptions = true, description = "Maverick Synergy MCP server", versionProvider = MaverickMcpApplication.Version.class)
+@Command(name = "maverick-mcp", mixinStandardHelpOptions = true, description = "Maverick Synergy MCP server", versionProvider = MaverickMcpApplication.Version.class, subcommands = LocalAccessCommand.class)
 public class MaverickMcpApplication implements Callable<Integer> {
 
     @Option(names = "--mode", defaultValue = "stdio", description = "Transport mode: ${COMPLETION-CANDIDATES}")
@@ -29,8 +29,30 @@ public class MaverickMcpApplication implements Callable<Integer> {
     @Option(names = "--oauth-issuer", description = "Public OAuth issuer URL (default: request origin; env: MCP_OAUTH_ISSUER)")
     private String oauthIssuer;
 
-    @Option(names = "--oauth-state-dir", description = "OAuth client registration state directory (default: ~/.sshteam-mcp; env: MCP_OAUTH_STATE_DIR)")
+    @Option(names = "--state-dir", description = "Persistent product state (default: ~/.maverick-ssh-mcp; env: MAVERICK_MCP_STATE_DIR)")
+    private Path stateDirectory;
+
+    private Path persistentDirectory() {
+        return McpStorage.persistentDirectory(stateDirectory, oauthStateDirectory, accessStateDirectory);
+    }
+
+    @Option(names = "--oauth-state-dir", description = "OAuth client registration state directory (default: product state directory; env: MCP_OAUTH_STATE_DIR)")
     private Path oauthStateDirectory;
+
+    @Option(names = "--access-state-dir", description = "Local SSH accounts and token state (env: MCP_ACCESS_STATE_DIR)")
+    private Path accessStateDirectory;
+
+    @Option(names = "--managed-access", negatable = true,
+            description = "Require named direct tokens and SSH account grants in HTTP mode")
+    private Boolean managedAccess;
+
+    FileLocalAccessStore localAccessStore() throws java.io.IOException {
+        String configured = System.getenv("MCP_ACCESS_STATE_DIR");
+        Path directory = accessStateDirectory != null ? accessStateDirectory
+                : configured != null && !configured.isBlank() ? Path.of(configured)
+                : persistentDirectory().resolve("access");
+        return new FileLocalAccessStore(directory);
+    }
 
     @Option(names = "--destructive-policy", defaultValue = "prompt", description = "Delete-operation tool gate policy: prompt|allow")
     private String destructivePolicy;
@@ -42,9 +64,11 @@ public class MaverickMcpApplication implements Callable<Integer> {
             description = "Enable weekly version checks (default: true; env: MCP_UPDATE_CHECK)")
     private Boolean updateCheck;
 
-    private final SshTeamService sshTeamService = new SshTeamService(SshTeamDeviceStore.defaultStore());
-
     public static void main(String[] args) {
+        if (args.length > 0 && args[0].equals("auth")) {
+            LocalInteractionProvider.runCli(java.util.Arrays.copyOfRange(args, 1, args.length));
+            return;
+        }
         int code = new CommandLine(new MaverickMcpApplication()).execute(args);
         System.exit(code);
     } 
@@ -65,6 +89,17 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 ? updateCheck
                 : McpRuntime.updateChecksEnabled(System.getenv("MCP_UPDATE_CHECK"));
 
+        String legacyToken = System.getenv("MCP_TOKEN");
+        boolean hasLegacyToken = legacyToken != null && !legacyToken.isBlank();
+        boolean useManagedAccess = runtimeMode == Mode.HTTP && (managedAccess != null ? managedAccess : !hasLegacyToken);
+        if (runtimeMode == Mode.HTTP && !useManagedAccess && !hasLegacyToken) {
+            throw new IllegalArgumentException("Unmanaged HTTP mode requires MCP_TOKEN.");
+        }
+
+        Path persistentDirectory = persistentDirectory();
+        var sshTeamService = new SshTeamService(SshTeamDeviceStore.forPath(persistentDirectory));
+        Path oauthDirectory = oauthStateDirectory != null ? oauthStateDirectory
+                : McpStorage.oauthDirectory(persistentDirectory);
         try (McpRuntime runtime = new McpRuntime(
                 sshTeamService,
                 toolGate,
@@ -72,13 +107,23 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 host,
                 port,
                 endpoint,
-                System.getenv("MCP_TOKEN"),
+                useManagedAccess ? null : legacyToken,
                 requestDebugEnabled,
                 oauthIssuer == null ? System.getenv("MCP_OAUTH_ISSUER") : oauthIssuer,
                 null,
-                oauthStateDirectory,
+                oauthDirectory,
                 updateChecksEnabled)) {
+            runtime.setPersistentStateDirectory(persistentDirectory);
 
+            if (useManagedAccess) {
+                var store = localAccessStore();
+                var servers = new SshServerAccess(store);
+                var tokens = new DirectMcpTokens(store, servers);
+                runtime.setSshConnectionGate(servers);
+                runtime.setDirectBearerTokens(tokens::authenticate, tokens::active);
+            }
+            runtime.enableLocalAuthentication(java.time.Duration.ofSeconds(Long.parseLong(
+                    System.getenv().getOrDefault("MAVERICK_AUTH_TIMEOUT_SECONDS", "300"))));
             runtime.start();
             Runtime.getRuntime().addShutdownHook(new Thread(runtime::close));
             runtime.blockUntilStopped();

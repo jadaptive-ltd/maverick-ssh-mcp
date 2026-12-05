@@ -15,21 +15,185 @@ Maverick SSH MCP is a handle-oriented MCP server for SSH automation.
 - MCP resources for handle registry and destructive-operation policy.
 - `get_version` tool for reporting the installed and cached available versions.
 
+## SSH authentication
+
+**Give your AI access to your infrastructure, not your credentials.**
+
+Ask your MCP client to connect using the host, port and SSH username. A clean
+stdio installation needs no registered accounts or servers. The server uses its
+own SSH environment, including `~/.ssh/known_hosts`, selected identities from
+`~/.ssh/config`, standard identity filenames and an accessible SSH agent. Add
+the server's host key in that environment by verifying its fingerprint through
+a trusted channel. When a key is new or changed, run the `maverick-auth`
+command shown by MCP. Compare the presented fingerprint with one obtained
+independently. Type `trust` for a new key or `replace` for a changed key.
+Maverick updates `known_hosts` before continuing SSH authentication. Any
+other response rejects the key. Revoked keys cannot be approved, and a
+read-only `known_hosts` must be updated separately.
+
+If the connection needs your password, a private key passphrase or a
+keyboard-interactive response, the MCP client receives a request ID and a
+terminal command. Run that command separately using the same OS account that
+runs the MCP server. Check the destination, username and verified fingerprint
+before answering. After authentication succeeds, tell the MCP client to
+continue. It can retrieve the handle with `ssh_auth_complete`. The request
+normally expires after five minutes. Set `MAVERICK_AUTH_TIMEOUT_SECONDS` in
+the server environment to change the lifetime.
+
+```sh
+maverick-auth instances
+maverick-auth requests
+maverick-auth respond REQUEST_ID
+maverick-auth cancel REQUEST_ID
+maverick-auth credentials list
+maverick-auth credentials remove CREDENTIAL_ID
+```
+
+Use an interactive terminal. The CLI masks secret input. Passwords and key passphrases can be used once (the default) or remembered by
+the running MCP instance until restart. Keyboard-interactive responses are
+single-use.
+Persistent saves are available with a configured Jadaptive HSM provider. The optional managed HTTP account store
+described below is configured separately by the administrator.
+
+The default provider order is SSH Teams, agent, public key, password, then
+keyboard-interactive. Set `MAVERICK_SSH_AUTH_METHODS` in the server environment
+to an ordered comma-separated subset of
+`teams,agent,publickey,password,keyboard-interactive`. Supported SSH config
+settings include `Host`, `IdentityFile`, `IdentitiesOnly`,
+`PreferredAuthentications` and method enablement settings. The server limits
+the number of identities it offers. SSH Teams registration remains available.
+
+Remove credential fields and authentication overrides from existing tool
+calls. `ssh_connect` accepts destination details and supported connection
+options. The password-driven `expect_sudo` and `expect_su` tools are disabled.
+
+### Interaction providers
+
+Local IPC is the default interaction provider. To use another installed
+provider, set `MAVERICK_AUTH_INTERACTION_PROVIDER` to its name. JVM providers
+are registered through Java's `ServiceLoader` as implementations of
+`com.jadaptive.mcp.InteractionProvider`. Native builds must include the
+provider at build time. Derived products can supply an instance directly
+using `McpRuntime.enableLocalAuthentication(timeout, provider)`. This takes
+precedence over configuration.
+
+Providers receive typed challenges with labelled fields, masking, permitted
+retention choices, an expiry, and the verified destination. Responses
+identify each field and the exact challenge being answered. The broker owns
+expiry, cancellation, replay protection, and the connection. The local CLI
+renders those same fields in an interactive terminal. Phase 1 includes the
+local provider.
+
+### Enable secure saves
+
+Set `MAVERICK_AUTH_HSM_PROVIDER` in the server environment to enable
+persistent saves. The default, `disabled`, offers one-time and session
+retention. A configured provider that cannot initialise prevents startup.
+A provider failure during a save leaves no new stored credential and the
+CLI reports that the save failed. There is no automatic provider fallback.
+
+| Provider | Configuration |
+| --- | --- |
+| `software` | Defaults to `hsm/ssh-credentials.p12` under the persistent state directory. Set `MAVERICK_AUTH_HSM_KEYSTORE` to override it and provide `MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD` via deployment secrets. Jadaptive HSM manages the keystore. This option also works without desktop services or hardware. |
+| `pkcs11` | Set `MAVERICK_AUTH_HSM_PKCS11_CONFIG` to the provider's SunPKCS11 configuration and make its library and token accessible to the server. |
+| `linux`, `windows`, `mac`, `secure-enclave` | Select the corresponding Jadaptive HSM native backend. The host must expose the required hardware or OS key store to the server identity. |
+| `jca` | Set `MAVERICK_AUTH_HSM_JCA_PROVIDER` and `MAVERICK_AUTH_HSM_KEYSTORE_TYPE`. Provide the keystore path and password if required by that provider. |
+| `gcp-kms` | Set `MAVERICK_AUTH_HSM_GCP_KEY_NAME` and configure Google Application Default Credentials or `MAVERICK_AUTH_HSM_GCP_CREDENTIALS_PATH`. |
+
+Set `MAVERICK_AUTH_HSM_KEY_LABEL` to override the default
+`maverick-ssh-mcp` key label. Configure the required keys and permissions with
+the platform provider. Availability depends on the runtime, architecture,
+and installed provider libraries.
+
+For Docker, mount a named volume at `/root/.maverick-ssh-mcp`. It holds the
+encrypted records under `auth-hsm-vault/` and, for the software HSM, the
+default PKCS#12 keystore under `hsm/ssh-credentials.p12`. Enable the software
+HSM with `MAVERICK_AUTH_HSM_PROVIDER=software` and supply
+`MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD` through your deployment secrets. Keep
+that password separate from the volume. Reuse the same named volume and
+password when replacing the container. Hardware-backed deployments retain
+the same volume and give the replacement container access to the same HSM
+key. Use `maverick-auth credentials list` and
+`maverick-auth credentials remove ID` for metadata and deletion.
+
+The experimental raw-key vault is excluded from the new store. Remove
+`MAVERICK_AUTH_VAULT_KEY_FILE` and enter any previously saved credentials again
+after configuring Jadaptive HSM.
+
+### Run the authentication command
+
+| Installation | Terminal command |
+| --- | --- |
+| Linux DEB or RPM | `maverick-auth` |
+| macOS PKG | `/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth` |
+| Windows installer | `maverick-auth.cmd` in a new terminal |
+| Standalone executable | `maverick-ssh-mcp auth` |
+| Standalone Java | Launch the same application with `auth` as the first argument |
+| MCPB desktop extension | Install the matching native package as a CLI companion and run it under the same OS account and home directory as the extension |
+| Docker | `docker exec -it maverick-mcp maverick-auth` |
+| Docker Compose | `docker compose exec maverick-mcp maverick-auth` |
+
+Use matching builds for the extension and companion CLI. The local management
+channel is independent of MCP stdio and HTTP. It uses a dynamically assigned
+loopback port and an independent secret in an OS-user-private runtime directory.
+Run the CLI within the same container for container deployments. No extra
+published port is needed. Mount the verified `known_hosts` and only the
+required SSH identities into the container user's `.ssh` directory, preferably
+read-only. For an agent, mount the Unix socket where supported and set
+`SSH_AUTH_SOCK` inside the container. Its permissions must allow the MCP process
+to use it. The existing state volume retains SSH Teams registrations across
+container replacement.
+
+The management channel trusts the OS identity running the server. Code running
+as that same identity may have access to its files, agent and management
+channel. Use a separate OS identity or container if the AI can execute code
+on the MCP host, including by SSH. Raw local socket, forwarding and SCP
+tools are disabled when local authentication management is enabled. Remote
+shell and SFTP access still depend on the target account's permissions.
+
+## Persistent storage and upgrades
+
+The default is `~/.maverick-ssh-mcp` on every distribution. Set
+`MAVERICK_MCP_STATE_DIR` or pass `--state-dir PATH` to select a different
+root. Existing OAuth, managed-access, and HSM-specific path overrides retain
+precedence for their respective components. Derived applications can set a
+credential root with `McpRuntime.setPersistentStateDirectory(Path)` and
+supply their existing OAuth directory and `SshTeamDeviceStore.forPath(Path)`
+when constructing the runtime.
+
+Stop existing instances before upgrading. On a standard native upgrade,
+Maverick moves `~/.sshteam-mcp` to the new location as a unit, preserving SSH
+Teams enrolment, device identity, and keystores. A legacy mount or explicit
+override pointing into the old directory can continue in place. If both
+default directories contain state, choose the authoritative directory with
+`MAVERICK_MCP_STATE_DIR`; Maverick does not merge them.
+
+An existing Docker mapping to `/root/.sshteam-mcp` remains supported. To use
+the new mount point, stop the old container and attach the **same named
+volume** at `/root/.maverick-ssh-mcp` when creating its replacement. Update
+any component-specific environment variable that refers to the old mount
+path if you also change the mount point.
+
+Local authentication discovery and IPC state live separately at
+`~/.maverick-ssh-mcp-runtime/auth`. The CLI and server use the same path. This
+is runtime state and should not be included in persistent backups or
+mounted as part of the Docker state volume.
+
 ## Run with Docker
 
 ```bash
 docker run --rm -p 7693:7693 \
   -e MCP_TOKEN=replace-with-token \
-  -v maverick-sshteam-data:/root/.sshteam-mcp \
+  -v maverick-sshteam-data:/root/.maverick-ssh-mcp \
   jadaptive/maverick-ssh-mcp:latest
 ```
 
-The named volume keeps SSH Team registrations and credentials across container recreation. Omit it if you do not use SSH Team authentication.
+Reuse the named volume across container replacements to keep SSH Teams registrations and saved credentials.
 
 ## Version Update Checks
 
 At startup, Maverick SSH MCP reloads the last known available version from
-`~/.sshteam-mcp/maverick-ssh-mcp-available-version.json` (or the directory selected by
+`~/.maverick-ssh-mcp/maverick-ssh-mcp-available-version.json` (or the directory selected by
 `MCP_OAUTH_STATE_DIR` / `--oauth-state-dir`). It checks the Athene `current` metadata
 endpoint for a newer version when the cache is absent or stale, then approximately once
 per week. A small random jitter is added to the schedule to spread requests.
@@ -76,7 +240,7 @@ services:
       MCP_PORT: 7693
       MCP_TOKEN: ${MCP_TOKEN}
     volumes:
-      - maverick-sshteam-data:/root/.sshteam-mcp
+      - maverick-sshteam-data:/root/.maverick-ssh-mcp
 
 volumes:
   maverick-sshteam-data:
@@ -115,9 +279,38 @@ For development and local build instructions, see `BUILDING.md`.
 
 ## HTTP Authentication and OAuth
 
+### Managed HTTP access
+
+HTTP mode uses managed access when `MCP_TOKEN` is unset. Specify
+`--managed-access` to use managed access even where a legacy token is still in
+the environment. Standard-input/output mode uses the existing local tool policy.
+
+```sh
+maverick-mcp access add_account --alias development --host 10.0.22.22 --username coder --password
+maverick-mcp access create_token --name Desktop --grant coder@development
+maverick-mcp --mode http --host 127.0.0.1
+```
+
+Use the printed token as the MCP bearer. In `ssh_connect`, pass the server alias
+as `host` and select an allowed username. Repeat `--grant username@alias` to
+grant multiple accounts. An empty grant list gives no SSH access.
+
+Run `access accounts` or `access tokens` to inspect metadata. Use
+`access rotate_token --id ID` or `access revoke_token --id ID` when a token
+needs replacement or removal. Tokens expire after 90 days by default. Set
+`--days` when creating one to choose a different expiry. For SSH private keys,
+use `--key-file PATH` and optionally `--passphrase` to enter the passphrase
+interactively. SSH passwords and private keys are encrypted locally.
+
+Use `MCP_ACCESS_STATE_DIR` or place `--access-state-dir PATH` before `access`
+to select the state directory for both the CLI and running server. The default
+is `~/.maverick-ssh-mcp/access`. Mount that directory for containers.
+
+### Legacy HTTP access
+
 When `MCP_TOKEN` is configured in HTTP mode, the server exposes MCP OAuth authorization-server discovery, dynamic client registration, authorization-code exchange with PKCE, and bearer-token validation. MCP clients can connect to `http://host:7693/mcp` without separately configuring an OAuth endpoint.
 
-The built-in authorization flow opens a browser form. Enter the same `MCP_TOKEN` value as the password, then select **Allow** or **Reject**. Dynamic client registrations are persisted in `~/.sshteam-mcp/oauth-clients.json`, so MCP clients such as Inspector can reconnect after a server restart without re-registering. Set `--oauth-state-dir` or `MCP_OAUTH_STATE_DIR` to choose another state directory; containers should mount that directory as a volume. Authorization transactions, authorization codes, and issued bearer access tokens remain in memory and are intentionally invalidated on restart.
+The built-in authorization flow opens a browser form. Enter the same `MCP_TOKEN` value as the password, then select **Allow** or **Reject**. Dynamic client registrations are persisted in `~/.maverick-ssh-mcp/oauth-clients.json`, so MCP clients such as Inspector can reconnect after a server restart without re-registering. Set `--oauth-state-dir` or `MCP_OAUTH_STATE_DIR` to choose another state directory; containers should mount that directory as a volume. Authorization transactions, authorization codes, and issued bearer access tokens remain in memory and are intentionally invalidated on restart.
 
 Direct clients that already send `Authorization: Bearer <MCP_TOKEN>` continue to work. The static token is therefore both the legacy bearer credential and the password for the built-in OAuth form.
 

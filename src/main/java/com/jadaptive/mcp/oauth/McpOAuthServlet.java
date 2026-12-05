@@ -54,7 +54,7 @@ public final class McpOAuthServlet extends HttpServlet {
             OAuthAuthorizationProvider provider,
             McpJsonMapper jsonMapper) {
         this(endpoint, configuredIssuer, provider, jsonMapper,
-                Path.of(System.getProperty("user.home"), ".sshteam-mcp"));
+                com.jadaptive.mcp.McpStorage.oauthDirectory(null));
     }
 
     public McpOAuthServlet(

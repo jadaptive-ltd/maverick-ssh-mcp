@@ -1,0 +1,474 @@
+package com.jadaptive.mcp;
+
+import com.sshtools.client.SshClient;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+
+final class SshAuthenticationBroker implements AutoCloseable {
+    interface Interaction {
+        List<String> request(String method, List<String> prompts) throws Exception;
+        void verifiedHost(String fingerprint);
+        default boolean approveHostKey(boolean changed, String algorithm, String fingerprint,
+                List<String> previous) throws Exception {
+            return false;
+        }
+        default List<String> keyPassphrase(String identity, String prompt) throws Exception {
+            return request("passphrase", List.of(prompt));
+        }
+        void credentialResult(boolean accepted);
+        void connection(com.sshtools.common.ssh.SshConnection connection);
+    }
+
+    interface Attempt {
+        SshClient connect(Interaction interaction) throws Exception;
+    }
+
+    private final ConcurrentMap<String, Request> requests = new ConcurrentHashMap<>();
+    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+    private final Semaphore slots = new Semaphore(16);
+    private final Duration lifetime;
+    private boolean closed;
+    private final AuthCredentialVault vault;
+    private InteractionProvider provider;
+
+    void setInteractionProvider(InteractionProvider provider) {
+        this.provider = provider;
+    }
+
+    InteractionProvider.Requests providerRequests() {
+        return new InteractionProvider.Requests() {
+            public List<InteractionProvider.Challenge> pending() {
+                return requests.values().stream().map(Request::interactiveChallenge)
+                        .filter(challenge -> !challenge.fields().isEmpty()).toList();
+            }
+
+            public java.util.Optional<InteractionProvider.Challenge> find(String id) {
+                return java.util.Optional.ofNullable(local(id)).map(Request::interactiveChallenge);
+            }
+
+            public boolean respond(String id, String challenge, Map<String, String> values,
+                    InteractionProvider.Retention retention) {
+                var request = local(id);
+                return request != null && request.answerFields(challenge, values, retention);
+            }
+
+            public boolean cancel(String id) {
+                var request = local(id);
+                if (request == null) return false;
+                request.fail("cancelled");
+                return true;
+            }
+        };
+    }
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+    private final Map<CredentialContext, CachedCredential> credentials = new LinkedHashMap<>();
+
+    private record CredentialContext(String host, int port, String username, String fingerprint, String identity) {}
+    private record CachedCredential(String id, char[] value) {}
+
+    private Map<String, Object> metadata(String id, CredentialContext context, String retention) {
+        return Map.of("id", id, "host", context.host(), "port", context.port(),
+                "username", context.username(), "identity", context.identity(), "method",
+                context.identity().isEmpty() ? "password" : "passphrase", "retention", retention);
+    }
+
+    List<Map<String, Object>> credentials() throws java.io.IOException {
+        var entries = new java.util.ArrayList<Map<String, Object>>();
+        synchronized (credentials) {
+            credentials.forEach((context, cached) -> entries.add(metadata(cached.id(), context, "session")));
+            if (vault != null) {
+                for (String id : vault.ids()) {
+                    var record = vault.read(id);
+                    if (record == null) continue;
+                    entries.add(metadata(id, new CredentialContext(record.path("host").asText(),
+                            record.path("port").asInt(), record.path("username").asText(), "",
+                            record.path("identity").asText()), "saved"));
+                }
+            }
+        }
+        return entries;
+    }
+
+    void removeCredential(String id) throws java.io.IOException {
+        synchronized (credentials) {
+            credentials.values().removeIf(entry -> {
+                if (!entry.id().equals(id)) return false;
+                java.util.Arrays.fill(entry.value(), '\0');
+                return true;
+            });
+            if (vault != null && id.length() == 64) vault.remove(id);
+        }
+    }
+
+    SshAuthenticationBroker(Duration lifetime) {
+        this(lifetime, null);
+    }
+
+    SshAuthenticationBroker(Duration lifetime, AuthCredentialVault vault) {
+        this.lifetime = lifetime;
+        this.vault = vault;
+    }
+
+    synchronized Request start(String owner, String host, int port, String username, Attempt attempt)
+            throws InterruptedException {
+        if (closed || requests.size() >= 256 || !slots.tryAcquire()) throw new IllegalStateException("SSH authentication is at capacity");
+        var request = new Request(owner, host, port, username);
+        requests.put(request.id, request);
+        workers.submit(() -> {
+            try {
+                request.finish(attempt.connect(request));
+            } catch (Exception exception) {
+                request.fail("failed");
+            } finally {
+                slots.release();
+            }
+        });
+        timer.schedule(() -> {
+            request.fail("expired");
+            timer.schedule(() -> requests.remove(request.id, request), 30, TimeUnit.SECONDS);
+        }, lifetime.toMillis(), TimeUnit.MILLISECONDS);
+        return request;
+    }
+
+    Request get(String id, String owner) {
+        var request = requests.get(id);
+        return request != null && request.owner.equals(owner) ? request : null;
+    }
+
+    Request local(String id) {
+        return requests.get(id);
+    }
+
+    @Override
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        requests.values().forEach(request -> request.fail("cancelled"));
+        requests.clear();
+        synchronized (credentials) {
+            credentials.values().forEach(entry -> java.util.Arrays.fill(entry.value(), '\0'));
+            credentials.clear();
+        }
+        workers.shutdownNow();
+        timer.shutdownNow();
+    }
+
+    final class Request implements Interaction {
+        final String id = UUID.randomUUID().toString();
+        final String owner;
+        private final String host;
+        private final int port;
+        private final String username;
+        private final Instant deadline = Instant.now().plus(lifetime);
+        private String status = "processing";
+        private String fingerprint = "";
+        private String presentedFingerprint = "";
+        private String method = "";
+        private String challenge = "";
+        private int rounds;
+        private List<String> prompts = List.of();
+        private CompletableFuture<List<String>> response;
+        private SshClient client;
+        private com.sshtools.common.ssh.SshConnection transport;
+        private String handle;
+        private char[] rememberCandidate;
+        private boolean saveCandidate;
+        private boolean saveFailed;
+        private String reusedCredential;
+        private CredentialContext pendingCredential;
+        private CredentialContext candidateContext;
+        private boolean passwordRequested;
+
+        private CredentialContext credentialContext() {
+            return new CredentialContext(host, port, username, fingerprint, "");
+        }
+
+        Request(String owner, String host, int port, String username) {
+            this.owner = owner;
+            this.host = host;
+            this.port = port;
+            this.username = username;
+        }
+
+        @Override
+        public synchronized void verifiedHost(String fingerprint) {
+            this.fingerprint = fingerprint;
+        }
+
+        @Override
+        public synchronized void credentialResult(boolean accepted) {
+            if (!accepted) {
+                clearCandidate();
+                if (reusedCredential != null && reusedCredential.length() != 64) {
+                    try { removeCredential(reusedCredential); } catch (java.io.IOException ignored) {}
+                }
+            }
+            reusedCredential = null;
+        }
+
+        @Override
+        public synchronized void connection(com.sshtools.common.ssh.SshConnection connection) {
+            transport = connection;
+            if (!"processing".equals(status) && !awaiting()) {
+                connection.disconnect("Authentication request is inactive");
+            }
+        }
+
+        @Override
+        public boolean approveHostKey(boolean changed, String algorithm, String fingerprint,
+                List<String> previous) throws Exception {
+            synchronized (this) {
+                presentedFingerprint = fingerprint;
+            }
+            try {
+                String method = changed ? "host-key-changed" : "host-key-new";
+                String description = changed ? "Changed SSH host key" : "New SSH host key";
+                String oldKeys = previous.isEmpty() ? "" : ". Previously trusted: " + String.join(", ", previous);
+                String label = description + " (" + algorithm + "). Verify the fingerprint independently. Type "
+                        + (changed ? "replace to replace the saved key" : "trust to save the key") + oldKeys;
+                return (changed ? "replace" : "trust").equals(request(method, List.of(label)).getFirst());
+            } finally {
+                synchronized (this) {
+                    presentedFingerprint = "";
+                }
+            }
+        }
+
+        @Override
+        public List<String> request(String method, List<String> prompts) throws Exception {
+            return request(method, prompts, null);
+        }
+
+        @Override
+        public List<String> keyPassphrase(String identity, String prompt) throws Exception {
+            return request("passphrase", List.of(prompt), identity);
+        }
+
+        private List<String> request(String method, List<String> prompts, String identity) throws Exception {
+            CompletableFuture<List<String>> answer;
+            synchronized (this) {
+                if (!"processing".equals(status) || rounds >= 8 || prompts.size() > 8
+                        || (fingerprint.isBlank() && !isHostKeyMethod(method))) {
+                    throw new IllegalStateException("Authentication challenge cannot be accepted");
+                }
+                if (method.equals("password")) {
+                    if (passwordRequested) throw new IllegalStateException("Password was already requested");
+                    passwordRequested = true;
+                }
+                pendingCredential = method.equals("password") ? credentialContext() :
+                        identity == null ? null : new CredentialContext("", 0, "", "", identity);
+                if (pendingCredential != null) {
+                    synchronized (credentials) {
+                        var cached = credentials.get(pendingCredential);
+                        if (cached != null) {
+                            reusedCredential = cached.id();
+                            return List.of(new String(cached.value()));
+                        }
+                        if (vault != null) {
+                            String id = vaultId(pendingCredential);
+                            var stored = vault.read(id);
+                            if (stored != null && stored.path("secret").isTextual()) {
+                                reusedCredential = id;
+                                return List.of(stored.path("secret").asText());
+                            }
+                        }
+                    }
+                }
+                this.method = method;
+                this.prompts = prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
+                challenge = LocalAccessStore.randomToken();
+                response = answer = new CompletableFuture<>();
+                status = rounds++ == 0 ? "pending" : "additional_interaction_required";
+                notifyAll();
+            }
+            try {
+                return answer.get();
+            } finally {
+                synchronized (this) {
+                    response = null;
+                    this.prompts = List.of();
+                    challenge = "";
+                }
+            }
+        }
+
+        synchronized boolean awaiting() {
+            return "pending".equals(status) || "additional_interaction_required".equals(status);
+        }
+
+        synchronized boolean answer(String challenge, List<String> values) {
+            return answer(challenge, values, false);
+        }
+
+        synchronized boolean answer(String challenge, List<String> values, boolean remember) {
+            return answer(challenge, values, remember, false);
+        }
+
+        synchronized boolean answer(String challenge, List<String> values, boolean remember, boolean save) {
+            if (!awaiting() || !this.challenge.equals(challenge) || values.size() != prompts.size()
+                    || (save && (vault == null || pendingCredential == null))) return false;
+            if ((remember || save) && pendingCredential != null) {
+                clearCandidate();
+                rememberCandidate = values.getFirst().toCharArray();
+                candidateContext = pendingCredential;
+                saveCandidate = save;
+            }
+            status = "processing";
+            return response.complete(List.copyOf(values));
+        }
+
+        synchronized InteractionProvider.Challenge interactiveChallenge() {
+            var fields = new java.util.ArrayList<InteractionProvider.Field>();
+            if (awaiting()) {
+                for (int i = 0; i < prompts.size(); i++) {
+                    fields.add(new InteractionProvider.Field("field-" + i, prompts.get(i), !isHostKeyMethod(method)));
+                }
+            }
+            var retention = new java.util.ArrayList<InteractionProvider.Retention>();
+            retention.add(InteractionProvider.Retention.ONCE);
+            if (awaiting() && pendingCredential != null) {
+                retention.add(InteractionProvider.Retention.SESSION);
+                if (vault != null) retention.add(InteractionProvider.Retention.SAVED);
+            }
+            return new InteractionProvider.Challenge(id, challenge, (awaiting() && rounds == 1 ? "authentication_required" : status),
+                    method, host, port, username, isHostKeyMethod(method) ? presentedFingerprint : fingerprint,
+                    deadline, fields, retention, saveFailed);
+        }
+
+        synchronized boolean answerFields(String challenge, Map<String, String> values,
+                InteractionProvider.Retention retention) {
+            var form = interactiveChallenge();
+            if (form.fields().size() != values.size() || !form.retentionOptions().contains(retention)) return false;
+            var ordered = new java.util.ArrayList<String>();
+            for (var field : form.fields()) {
+                String value = values.get(field.id());
+                if (value == null) return false;
+                ordered.add(value);
+            }
+            return answer(challenge, ordered, retention == InteractionProvider.Retention.SESSION,
+                    retention == InteractionProvider.Retention.SAVED);
+        }
+
+        synchronized Map<String, Object> details() {
+            var values = new LinkedHashMap<>(publicStatus());
+            values.put("prompts", prompts);
+            values.put("challenge", challenge);
+            values.put("canSave", vault != null && pendingCredential != null);
+            values.put("saveFailed", saveFailed);
+            values.put("hostFingerprint", fingerprint);
+            return values;
+        }
+
+        synchronized Map<String, Object> publicStatus() {
+            var values = new LinkedHashMap<String, Object>();
+            values.put("status", awaiting() ? (rounds == 1 ? "authentication_required" : status) : status);
+            values.put("requestId", id);
+            values.put("host", host);
+            values.put("port", port);
+            values.put("username", username);
+            values.put("authenticationMethod", method);
+            values.put("expiresIn", Math.max(0, Duration.between(Instant.now(), deadline).toSeconds()));
+            if (awaiting()) {
+                if (provider != null) {
+                    String instruction = provider.userInstruction(id);
+                    values.put("instructions", instruction);
+                    provider.userCommand(id).ifPresent(command -> values.put("command", command));
+                }
+                values.put("message", "Ask the user to follow the authentication instructions, then check once after they confirm.");
+            } else if ("processing".equals(status)) {
+                values.put("message", "The SSH connection is still being established. Wait before checking the authentication status again.");
+            }
+            return values;
+        }
+
+        synchronized Map<String, Object> initial() throws InterruptedException {
+            long remaining = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while ("processing".equals(status) && System.nanoTime() < remaining) {
+                TimeUnit.NANOSECONDS.timedWait(this, Math.max(1, remaining - System.nanoTime()));
+            }
+            return publicStatus();
+        }
+
+        synchronized Map<String, Object> complete(HandleRegistry registry) {
+            if (handle == null && "authenticated".equals(status) && client != null) {
+                handle = registry.registerSsh(client, owner);
+                client = null;
+                transport = null;
+            }
+            var result = publicStatus();
+            if (handle != null) result.put("sshHandle", handle);
+            return result;
+        }
+
+        synchronized void finish(SshClient connected) {
+            if (!"processing".equals(status) || !connected.isAuthenticated()) {
+                closeClient(connected);
+                if ("processing".equals(status)) fail("failed");
+                return;
+            }
+            if (rememberCandidate != null) {
+                synchronized (credentials) {
+                    if (saveCandidate) {
+                        try {
+                            var record = JSON.valueToTree(metadata("", candidateContext, "saved"));
+                            ((tools.jackson.databind.node.ObjectNode) record).put("secret", new String(rememberCandidate));
+                            vault.save(vaultId(candidateContext), record);
+                        } catch (java.io.IOException | RuntimeException exception) {
+                            saveFailed = true;
+                        }
+                    } else if (credentials.size() < 64 || credentials.containsKey(candidateContext)) {
+                        var old = credentials.put(candidateContext, new CachedCredential(UUID.randomUUID().toString(), rememberCandidate));
+                        if (old != null) java.util.Arrays.fill(old.value(), '\0');
+                        rememberCandidate = null;
+                    }
+                }
+                clearCandidate();
+            }
+            client = connected;
+            status = "authenticated";
+            notifyAll();
+        }
+
+        synchronized void fail(String state) {
+            if (handle != null) return;
+            if (!"processing".equals(status) && !"authenticated".equals(status) && !awaiting()) return;
+            status = state;
+            clearCandidate();
+            if (response != null) response.cancel(true);
+            if (transport != null && transport.isConnected()) transport.disconnect("Authentication request ended");
+            closeClient(client);
+            client = null;
+            notifyAll();
+        }
+        private void clearCandidate() {
+            if (rememberCandidate != null) java.util.Arrays.fill(rememberCandidate, '\0');
+            rememberCandidate = null;
+        }
+    }
+
+    private String vaultId(CredentialContext context) {
+        return vault.id(JSON.writeValueAsString(List.of(context.host(), context.port(), context.username(),
+                context.fingerprint(), context.identity())));
+    }
+
+    private static boolean isHostKeyMethod(String method) {
+        return "host-key-new".equals(method) || "host-key-changed".equals(method);
+    }
+
+    private static String safePrompt(String prompt) {
+        String safe = prompt.replaceAll("[\\p{Cntrl}\\p{Cf}]", " ");
+        return safe.substring(0, Math.min(safe.length(), 256));
+    }
+
+    private static void closeClient(SshClient client) {
+        if (client != null) {
+            try { client.close(); } catch (java.io.IOException ignored) {}
+        }
+    }
+}

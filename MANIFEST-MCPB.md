@@ -16,6 +16,15 @@ Upstream stages stash native executables:
 
 The `MCPB` stage unstashes all of the above and builds the bundle.
 
+## Authentication companion
+
+The desktop application launches the MCPB server over stdio. For interactive
+SSH authentication, install the matching native distribution and run its
+`maverick-auth` command in a separate terminal under the same OS account and
+home directory as the desktop application. The CLI discovers the running
+extension through its local management endpoint. On macOS, launch
+`/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth`.
+
 ## Generated Bundle Layout
 
 CI assembles `target/mcpb-bundle` and then packs it with:

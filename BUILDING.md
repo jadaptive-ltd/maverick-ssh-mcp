@@ -68,7 +68,7 @@ Run local image:
 
 ```bash
 docker run --rm -p 7693:7693 \
-  -v maverick-sshteam-data:/root/.sshteam-mcp \
+  -v maverick-sshteam-data:/root/.maverick-ssh-mcp \
   maverick-ssh-mcp:local
 ```
 
@@ -77,7 +77,7 @@ Run local image with endpoint authentication:
 ```bash
 docker run --rm -p 7693:7693 \
   -e MCP_TOKEN=my-secret-token \
-  -v maverick-sshteam-data:/root/.sshteam-mcp \
+  -v maverick-sshteam-data:/root/.maverick-ssh-mcp \
   maverick-ssh-mcp:local
 ```
 

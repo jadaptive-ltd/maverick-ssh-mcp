@@ -38,6 +38,7 @@ Section "Install"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /oname=${APP_EXE_NAME} "${APP_BINARY}"
+  File "..\launchers\maverick-auth.cmd"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Jadaptive"
@@ -72,6 +73,7 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\Jadaptive"
 
   Delete "$INSTDIR\${APP_EXE_NAME}"
+  Delete "$INSTDIR\maverick-auth.cmd"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 

@@ -1,0 +1,438 @@
+package com.jadaptive.mcp;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.sshtools.client.SshClient.SshClientBuilder;
+import com.sshtools.common.publickey.SshKeyPairGenerator;
+import com.sshtools.common.publickey.SshKeyUtils;
+import com.sshtools.server.InMemoryPasswordAuthenticator;
+import com.sshtools.server.SshServer;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+class LocalSshAuthenticationTest {
+    @TempDir Path directory;
+
+    @Test
+    @Timeout(20)
+    void answersPasswordOutsideMcpAndOnlyTheOriginatingSessionReceivesTheHandle() throws Exception {
+        String original = System.getProperty("maverick.auth.known-hosts");
+        String originalAuthDirectory = System.getProperty("maverick.auth.directory");
+        System.setProperty("maverick.auth.directory", directory.resolve("auth").toString());
+        int port;
+        try (var probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = probe.getLocalPort();
+        }
+        var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var known = directory.resolve("known_hosts");
+        Files.writeString(known, "[127.0.0.1]:" + port + " " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + "\n");
+        System.setProperty("maverick.auth.known-hosts", known.toString());
+        try (var server = new SshServer("127.0.0.1", port);
+                var broker = new SshAuthenticationBroker(Duration.ofSeconds(12));
+                var handles = new HandleRegistry();
+                var manager = new LocalInteractionProvider(broker)) {
+            server.addHostKey(key);
+            server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
+            server.start();
+            var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+            var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+                    MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
+                                    .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
+                            "127.0.0.1", port, null, teams, interaction, null));
+            for (int i = 0; i < 200 && !request.awaiting(); i++) Thread.sleep(20);
+            assertEquals("authentication_required", request.publicStatus().get("status"));
+            assertNull(broker.get(request.id, "other"));
+            assertFalse(request.publicStatus().containsKey("challenge"));
+            String challenge = request.details().get("challenge").toString();
+            assertFalse(request.answer("incorrect-challenge", List.of("test-password")));
+            Path record;
+            try (var entries = Files.list(LocalInteractionProvider.root())) {
+                record = entries.findFirst().orElseThrow();
+            }
+            var mapper = new tools.jackson.databind.ObjectMapper();
+            var metadata = mapper.readTree(LocalInteractionProvider.readPrivate(record.resolve("instance.json")));
+            String bearer = LocalInteractionProvider.readPrivate(record.resolve("access"));
+            var uri = java.net.URI.create("http://127.0.0.1:" + metadata.path("port").asInt()
+                    + "/requests/" + request.id + "/respond");
+            var body = mapper.createObjectNode().put("challenge", challenge).put("retention", "SESSION");
+            body.putObject("values").put("field-0", "test-password");
+            try (var http = java.net.http.HttpClient.newHttpClient()) {
+                var unauthorized = java.net.http.HttpRequest.newBuilder(uri)
+                        .POST(java.net.http.HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build();
+                assertEquals(401, http.send(unauthorized, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+                var authorized = java.net.http.HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + bearer)
+                        .POST(java.net.http.HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build();
+                assertEquals(204, http.send(authorized, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+                assertEquals(409, http.send(authorized, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode());
+            }
+            assertFalse(request.answer(challenge, List.of("test-password")));
+            for (int i = 0; i < 200 && "processing".equals(request.publicStatus().get("status")); i++) Thread.sleep(20);
+            assertEquals("authenticated", request.publicStatus().get("status"));
+            var first = request.complete(handles);
+            assertNotNull(first.get("sshHandle"));
+            assertEquals(first.get("sshHandle"), request.complete(handles).get("sshHandle"));
+            assertFalse(handles.handlesBelongTo(first, "other"));
+            assertTrue(handles.handlesBelongTo(first, "origin"));
+            assertEquals(1, broker.credentials().size());
+            assertFalse(broker.credentials().toString().contains("test-password"));
+            var reused = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+                    MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
+                                    .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
+                            "127.0.0.1", port, null, teams, interaction, null));
+            assertEquals("authenticated", reused.initial().get("status"));
+            broker.removeCredential(broker.credentials().getFirst().get("id").toString());
+            assertTrue(broker.credentials().isEmpty());
+        } finally {
+            if (originalAuthDirectory == null) System.clearProperty("maverick.auth.directory");
+            else System.setProperty("maverick.auth.directory", originalAuthDirectory);
+            if (original == null) System.clearProperty("maverick.auth.known-hosts");
+            else System.setProperty("maverick.auth.known-hosts", original);
+        }
+    }
+
+    @Test
+    @Timeout(8)
+    void cancellationAndExpiryReleaseWaitingAuthenticationWorkers() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(2))) {
+            var released = new java.util.concurrent.CountDownLatch(2);
+            SshAuthenticationBroker.Attempt attempt = interaction -> {
+                interaction.verifiedHost("test-host-fingerprint");
+                try {
+                    interaction.keyPassphrase("test-key-identity", "Enter passphrase");
+                    throw new AssertionError("The challenge should not receive a response");
+                } finally {
+                    released.countDown();
+                }
+            };
+            var cancelled = broker.start("origin", "test.invalid", 22, "tester", attempt);
+            var expired = broker.start("origin", "test.invalid", 22, "tester", attempt);
+            assertEquals("authentication_required", cancelled.initial().get("status"));
+            assertEquals("authentication_required", expired.initial().get("status"));
+            cancelled.fail("cancelled");
+            assertEquals("cancelled", cancelled.publicStatus().get("status"));
+            assertTrue(released.await(4, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("expired", expired.publicStatus().get("status"));
+            assertFalse(cancelled.answer("stale", List.of("will-not-be-used")));
+        }
+    }
+
+    @Test
+    @Timeout(25)
+    void encryptedIdentityIsUnlockedInTheBrokerAndCanBeForgotten() throws Exception {
+        String originalHome = System.getProperty("user.home");
+        String originalKnownHosts = System.getProperty("maverick.auth.known-hosts");
+        int port;
+        try (var probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            port = probe.getLocalPort();
+        }
+        var serverKey = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var identity = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var sshDirectory = Files.createDirectory(directory.resolve(".ssh"));
+        var known = sshDirectory.resolve("known_hosts");
+        Files.writeString(known, "[127.0.0.1]:" + port + " "
+                + SshKeyUtils.getOpenSSHFormattedKey(serverKey.getPublicKey()) + "\n");
+        com.sshtools.common.publickey.SshPrivateKeyFileFactory.createFile(
+                identity, "test-passphrase", sshDirectory.resolve("id_ed25519").toFile());
+
+        System.setProperty("user.home", directory.toString());
+        System.setProperty("maverick.auth.known-hosts", known.toString());
+        try (var server = new SshServer("127.0.0.1", port);
+                var broker = new SshAuthenticationBroker(Duration.ofSeconds(16))) {
+            server.addHostKey(serverKey);
+            server.addAuthenticator(new com.sshtools.server.InMemoryPublicKeyAuthenticator()
+                    .addAuthorizedKey("mcp", identity.getPublicKey()));
+            server.start();
+            var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+            SshAuthenticationBroker.Attempt attempt = interaction ->
+                    MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
+                                    .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
+                            "127.0.0.1", port, null, teams, interaction, null);
+            var first = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            assertEquals("passphrase", first.initial().get("authenticationMethod"));
+            assertTrue(first.answer(first.details().get("challenge").toString(), List.of("test-passphrase"), true));
+            assertEquals("authenticated", first.initial().get("status"));
+            var remembered = broker.credentials().getFirst();
+            assertEquals("passphrase", remembered.get("method"));
+
+            var second = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            assertEquals("authenticated", second.initial().get("status"));
+            broker.removeCredential(remembered.get("id").toString());
+
+            var third = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            assertEquals("passphrase", third.initial().get("authenticationMethod"));
+            assertTrue(third.answer(third.details().get("challenge").toString(), List.of("wrong-passphrase"), true));
+            assertEquals("failed", third.initial().get("status"));
+            assertTrue(broker.credentials().isEmpty());
+            var keystore = directory.resolve("provisioned").resolve("hsm.p12");
+            var software = java.util.Map.of("MAVERICK_AUTH_HSM_KEYSTORE", keystore.toString(),
+                    "MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD", "test-keystore-password");
+            var vaultState = directory.resolve("server-state").resolve("vault");
+            String savedId;
+            try (var saving = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
+                var wrong = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
+                assertEquals("passphrase", wrong.initial().get("authenticationMethod"));
+                assertTrue(wrong.answer(wrong.details().get("challenge").toString(), List.of("wrong-passphrase"), false, true));
+                assertEquals("failed", wrong.initial().get("status"));
+                assertTrue(saving.credentials().isEmpty());
+
+                var good = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
+                assertEquals("passphrase", good.initial().get("authenticationMethod"));
+                assertEquals(true, good.details().get("canSave"));
+                assertTrue(good.answer(good.details().get("challenge").toString(), List.of("test-passphrase"), false, true));
+                assertEquals("authenticated", good.initial().get("status"));
+                var metadata = saving.credentials().getFirst();
+                assertEquals("saved", metadata.get("retention"));
+                assertFalse(metadata.toString().contains("test-passphrase"));
+                savedId = metadata.get("id").toString();
+                assertFalse(new String(Files.readAllBytes(vaultState.resolve(savedId)),
+                        java.nio.charset.StandardCharsets.ISO_8859_1).contains("test-passphrase"));
+            }
+            try (var restarted = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
+                assertEquals("authenticated", restarted.start("origin", "127.0.0.1", port, "mcp", attempt).initial().get("status"));
+                restarted.removeCredential(savedId);
+                assertTrue(restarted.credentials().isEmpty());
+                assertEquals("passphrase", restarted.start("origin", "127.0.0.1", port, "mcp", attempt).initial().get("authenticationMethod"));
+            }
+        } finally {
+            System.setProperty("user.home", originalHome);
+            if (originalKnownHosts == null) System.clearProperty("maverick.auth.known-hosts");
+            else System.setProperty("maverick.auth.known-hosts", originalKnownHosts);
+        }
+    }
+
+    @Test
+    void hsmVaultRejectsUnavailableProvidersAndTamperedEntries() throws Exception {
+        var software = java.util.Map.of("MAVERICK_AUTH_HSM_KEYSTORE", directory.resolve("hsm").resolve("key.p12").toString(),
+                "MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD", "test-keystore-password");
+        assertThrows(java.io.IOException.class, () -> AuthHsmConfiguration.open(
+                java.util.Map.of("MAVERICK_AUTH_HSM_PROVIDER", "pkcs11")));
+        assertThrows(java.io.IOException.class, () -> AuthHsmConfiguration.open(
+                java.util.Map.of("MAVERICK_AUTH_VAULT_KEY_FILE", "legacy")));
+        var vaultPath = directory.resolve("vault");
+        var vault = new AuthCredentialVault(vaultPath, AuthHsmConfiguration.software(software));
+        String id = vault.id("credential-context");
+        String other = vault.id("another-context");
+        vault.save(id, new tools.jackson.databind.ObjectMapper().createObjectNode().put("secret", "test-secret"));
+        var entry = vaultPath.resolve(id);
+        var transplanted = vaultPath.resolve(other);
+        Files.copy(entry, transplanted);
+        assertThrows(java.io.IOException.class, () -> vault.read(other));
+        byte[] tampered = Files.readAllBytes(entry);
+        tampered[tampered.length / 2] ^= 1;
+        Files.write(entry, tampered);
+        assertThrows(java.io.IOException.class, () -> vault.read(id));
+    }
+
+    @Test
+    @Timeout(8)
+    void providerUsesTypedFieldsAndRejectsResponsesFromEarlierChallenges() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
+            var provider = broker.providerRequests();
+            var received = new java.util.concurrent.CompletableFuture<List<String>>();
+            var request = broker.start("origin", "test.invalid", 22, "tester", interaction -> {
+                interaction.verifiedHost("test-fingerprint");
+                var first = interaction.request("keyboard-interactive", List.of("Password", "Verification code"));
+                var second = interaction.request("keyboard-interactive", List.of("Second verification code"));
+                received.complete(List.of(first.get(0), first.get(1), second.getFirst()));
+                throw new java.io.IOException("Test ends after the challenges");
+            });
+            assertEquals("authentication_required", request.initial().get("status"));
+            var first = provider.pending().getFirst();
+            assertEquals("test-fingerprint", first.hostFingerprint());
+            assertEquals(List.of(InteractionProvider.Retention.ONCE), first.retentionOptions());
+            assertEquals(List.of(
+                    new InteractionProvider.Field("field-0", "Password", true),
+                    new InteractionProvider.Field("field-1", "Verification code", true)), first.fields());
+            var firstAnswers = java.util.Map.of("field-1", "first-code", "field-0", "password");
+            assertFalse(provider.respond(first.requestId(), first.challengeId(), firstAnswers, InteractionProvider.Retention.SAVED));
+            assertFalse(provider.respond(first.requestId(), first.challengeId(),
+                    java.util.Map.of("field-0", "password", "unknown", "first-code"), InteractionProvider.Retention.ONCE));
+            assertTrue(provider.respond(first.requestId(), first.challengeId(), firstAnswers, InteractionProvider.Retention.ONCE));
+
+            assertEquals("additional_interaction_required", request.initial().get("status"));
+            var second = provider.find(request.id).orElseThrow();
+            var secondAnswers = java.util.Map.of("field-0", "second-code");
+            assertFalse(provider.respond(second.requestId(), first.challengeId(), secondAnswers, InteractionProvider.Retention.ONCE));
+            assertTrue(provider.respond(second.requestId(), second.challengeId(), secondAnswers, InteractionProvider.Retention.ONCE));
+            assertEquals(List.of("password", "first-code", "second-code"), received.get(2, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void runtimeStartsAndClosesProgrammaticallySuppliedProviderWithoutLocalIpc() throws Exception {
+        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        var localDirectory = directory.resolve("local-ipc");
+        String oldDirectory = System.getProperty("maverick.auth.directory");
+        System.setProperty("maverick.auth.directory", localDirectory.toString());
+        InteractionProvider provider = new InteractionProvider() {
+            public String name() { return "test-provider"; }
+
+            public AutoCloseable start(Requests requests) {
+                assertTrue(requests.pending().isEmpty());
+                assertTrue(requests.find("unknown").isEmpty());
+                assertFalse(requests.cancel("unknown"));
+                started.set(true);
+                return () -> closed.set(true);
+            }
+        };
+        var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+        try {
+            try (var runtime = new McpRuntime(teams, (tool, parameters) -> java.util.Optional.empty(),
+                    McpRuntime.Mode.STDIO, "127.0.0.1", 0, "/mcp")) {
+                runtime.enableLocalAuthentication(Duration.ofMinutes(1), provider);
+                assertTrue(started.get());
+                assertFalse(Files.exists(localDirectory));
+            }
+            assertTrue(closed.get());
+        } finally {
+            if (oldDirectory == null) System.clearProperty("maverick.auth.directory");
+            else System.setProperty("maverick.auth.directory", oldDirectory);
+        }
+    }
+
+    @Test
+    void hsmOutageLeavesNoPlaintextOrPartialReplacement() throws Exception {
+        var software = java.util.Map.of("MAVERICK_AUTH_HSM_KEYSTORE", directory.resolve("hsm").resolve("key.p12").toString(),
+                "MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD", "test-keystore-password");
+        var working = AuthHsmConfiguration.software(software);
+        var available = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var provider = new com.jadaptive.hsm.encrypt.HsmEncryptionProvider() {
+            public int priority() { return working.priority(); }
+
+            public String encrypt(String value) throws Exception {
+                if (!available.get()) throw new java.io.IOException("Unavailable");
+                return working.encrypt(value);
+            }
+
+            public String decrypt(String value) throws Exception {
+                if (!available.get()) throw new java.io.IOException("Unavailable");
+                return working.decrypt(value);
+            }
+        };
+        var vault = new AuthCredentialVault(directory.resolve("vault"), provider);
+        var id = vault.id("existing");
+        var mapper = new tools.jackson.databind.ObjectMapper();
+        vault.save(id, mapper.createObjectNode().put("secret", "original-value"));
+        available.set(false);
+        assertThrows(java.io.IOException.class, () -> vault.read(id));
+        var replacement = mapper.createObjectNode().put("secret", "replacement-value");
+        assertThrows(java.io.IOException.class, () -> vault.save(id, replacement));
+        assertThrows(java.io.IOException.class, () -> vault.save(vault.id("new"), replacement));
+        assertThrows(java.io.IOException.class, () -> new AuthCredentialVault(directory.resolve("unavailable"), provider));
+        assertFalse(Files.exists(directory.resolve("unavailable")));
+        available.set(true);
+        assertEquals(List.of(id), vault.ids());
+        assertEquals("original-value", vault.read(id).path("secret").asText());
+    }
+
+    @Test
+    @Timeout(30)
+    void approvesNewAndChangedHostKeyBeforeAskingForPassword() throws Exception {
+        String original = System.getProperty("maverick.auth.known-hosts");
+        var known = directory.resolve("known_hosts");
+        System.setProperty("maverick.auth.known-hosts", known.toString());
+        var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var rotated = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+        try {
+            try (var probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                int port = probe.getLocalPort();
+                probe.close();
+                var host = "[127.0.0.1]:" + port;
+                try (var server = new SshServer("127.0.0.1", port);
+                        var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
+                    server.addHostKey(key);
+                    server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
+                    server.start();
+
+                    var request = startHostKeyTestConnection(broker, teams, port);
+                    var challenge = broker.providerRequests().find(request.id).orElseThrow();
+                    assertEquals("host-key-new", challenge.method(), request.publicStatus().toString());
+                    assertEquals(key.getPublicKey().getFingerprint(), challenge.hostFingerprint());
+                    assertFalse(challenge.fields().getFirst().masked());
+                    assertFalse(Files.exists(known));
+                    assertTrue(broker.providerRequests().respond(request.id, challenge.challengeId(),
+                            java.util.Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
+                    assertEquals("password", request.initial().get("authenticationMethod"));
+                    assertTrue(Files.readString(known).contains(host + " " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey())));
+                    assertTrue(request.answer(request.details().get("challenge").toString(), List.of("test-password")));
+                    assertEquals("authenticated", request.initial().get("status"));
+                }
+
+                String oldEntry = host + ",example.test " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + "\n";
+                Files.writeString(known, oldEntry);
+                try (var server = new SshServer("127.0.0.1", port);
+                        var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
+                    server.addHostKey(rotated);
+                    server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
+                    server.start();
+                    var rejected = startHostKeyTestConnection(broker, teams, port);
+                    assertEquals("host-key-changed", rejected.initial().get("authenticationMethod"));
+                    assertTrue(rejected.answer(rejected.details().get("challenge").toString(), List.of("trust")));
+                    assertEquals("failed", rejected.initial().get("status"));
+                    assertEquals(oldEntry, Files.readString(known));
+
+                    var approved = startHostKeyTestConnection(broker, teams, port);
+                    assertEquals("host-key-changed", approved.initial().get("authenticationMethod"));
+                    var changed = broker.providerRequests().find(approved.id).orElseThrow();
+                    assertEquals(rotated.getPublicKey().getFingerprint(), changed.hostFingerprint());
+                    assertTrue(changed.fields().getFirst().label().contains(key.getPublicKey().getFingerprint()));
+                    assertTrue(approved.answer(changed.challengeId(), List.of("replace")));
+                    assertEquals("password", approved.initial().get("authenticationMethod"));
+                    assertEquals("example.test " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + "\n"
+                            + host + " " + SshKeyUtils.getOpenSSHFormattedKey(rotated.getPublicKey()) + "\n", Files.readString(known));
+                }
+            }
+        } finally {
+            if (original == null) System.clearProperty("maverick.auth.known-hosts");
+            else System.setProperty("maverick.auth.known-hosts", original);
+        }
+    }
+
+    @Test
+    @Timeout(8)
+    void revokedKeyCannotBeApprovedAndConcurrentFileEditIsPreserved() throws Exception {
+        var known = directory.resolve("known_hosts");
+        var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0).getPublicKey();
+        String revoked = "@revoked example.test " + SshKeyUtils.getOpenSSHFormattedKey(key) + "\n";
+        Files.writeString(known, revoked);
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
+            var revokedRequest = broker.start("origin", "example.test", 22, "mcp", interaction -> {
+                assertFalse(new InteractiveHostKeys(known, "example.test", 22, interaction).verify(key));
+                throw new java.io.IOException();
+            });
+            assertEquals("failed", revokedRequest.initial().get("status"));
+            assertEquals(revoked, Files.readString(known));
+
+            Files.delete(known);
+            var request = broker.start("origin", "example.test", 22, "mcp", interaction -> {
+                new InteractiveHostKeys(known, "example.test", 22, interaction).verify(key);
+                throw new java.io.IOException();
+            });
+            assertEquals("host-key-new", request.initial().get("authenticationMethod"));
+            String concurrent = "# Edited while verification was pending\n";
+            Files.writeString(known, concurrent);
+            assertTrue(request.answer(request.details().get("challenge").toString(), List.of("trust")));
+            assertEquals("failed", request.initial().get("status"));
+            assertEquals(concurrent, Files.readString(known));
+        }
+    }
+
+    private SshAuthenticationBroker.Request startHostKeyTestConnection(SshAuthenticationBroker broker,
+            SshTeamService teams, int port) throws Exception {
+        var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+                MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
+                                .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(6)),
+                        "127.0.0.1", port, null, teams, interaction, null));
+        request.initial();
+        return request;
+    }
+}

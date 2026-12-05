@@ -5,7 +5,7 @@ import java.nio.file.Path;
 /**
  * Lightweight local DeviceStore for MCP runtime usage.
  *
- * Tokens are persisted under ~/.sshteam-mcp to support reuse across sessions.
+ * Tokens are persisted in the product state directory to support reuse across sessions.
  */
 public final class SshTeamDeviceStore extends AbstractDeviceStore {
 
@@ -16,10 +16,10 @@ public final class SshTeamDeviceStore extends AbstractDeviceStore {
     }
 
     public static SshTeamDeviceStore defaultStore() {
-        return new SshTeamDeviceStore(Path.of(System.getProperty("user.home"), ".sshteam-mcp"));
+        return forPath(McpStorage.persistentDirectory());
     }
 
-    static SshTeamDeviceStore forPath(Path baseDir) {
+    public static SshTeamDeviceStore forPath(Path baseDir) {
         return new SshTeamDeviceStore(baseDir);
     }
 }

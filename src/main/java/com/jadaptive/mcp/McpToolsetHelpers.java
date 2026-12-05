@@ -117,8 +117,8 @@ public class McpToolsetHelpers {
 	    }
 	
 	    String transport = stdioMode ? "STDIO" : "HTTP";
-	    String requestSummary = request == null ? "<null>" : request.toString();
-	    String argsSummary = asJson(redacted(arguments));
+	    String requestSummary = request == null ? "<null>" : request.name();
+	    String argsSummary = arguments.keySet().toString();
 	    System.err.println("[maverick-mcp][" + transport + "] tool request=" + requestSummary + " arguments=" + argsSummary);
 	}
 

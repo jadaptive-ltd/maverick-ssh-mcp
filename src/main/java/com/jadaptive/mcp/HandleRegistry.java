@@ -24,6 +24,42 @@ import com.sshtools.common.forwarding.ForwardingHandle;
 
 public final class HandleRegistry implements Closeable {
 
+    private boolean closed;
+    private final ThreadLocal<String> currentOwner = new ThreadLocal<>();
+    private final ConcurrentMap<String, String> clientOwners = new ConcurrentHashMap<>();
+
+    <T> T inSession(String owner, java.util.function.Supplier<T> action) {
+        String previous = currentOwner.get();
+        try {
+            currentOwner.set(owner);
+            return action.get();
+        } finally {
+            if (previous == null) currentOwner.remove();
+            else currentOwner.set(previous);
+        }
+    }
+
+    boolean handlesBelongTo(Map<String, Object> args, String owner) {
+        return args.entrySet().stream().filter(entry -> entry.getKey().endsWith("Handle"))
+                .allMatch(entry -> !(entry.getValue() instanceof String id) || canUse(id, owner));
+    }
+
+    private boolean canUse(String id, String owner) {
+        String registered = clientOwners.get(id);
+        return registered == null || registered.equals(owner);
+    }
+
+    String registerSsh(SshClient client, String owner) {
+        return inSession(owner, () -> registerSsh(client));
+    }
+
+    Map<String, Object> snapshot(String owner) {
+        var available = snapshot();
+        available.replaceAll((kind, entries) -> ((List<?>) entries).stream()
+                .filter(entry -> entry instanceof Map<?, ?> row && canUse(row.get("id").toString(), owner))
+                .toList());
+        return available;
+    }
     private final ConcurrentMap<String, SshClient> sshClients = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, SessionChannelNG> shells = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ExpectShell> expectShells = new ConcurrentHashMap<>();
@@ -277,7 +313,8 @@ public final class HandleRegistry implements Closeable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        closed = true;
         List<String> all = new ArrayList<>();
         all.addAll(expectShells.keySet());
         all.forEach(this::closeExpectShellOnly);
@@ -330,10 +367,16 @@ public final class HandleRegistry implements Closeable {
         return list;
     }
 
-    private <T> String put(ConcurrentMap<String, T> map, T value, String prefix) {
+    private synchronized <T> String put(ConcurrentMap<String, T> map, T value, String prefix) {
         String id = prefix + "-" + UUID.randomUUID();
         map.put(id, value);
         created.put(id, Instant.now());
+        String owner = currentOwner.get();
+        if (owner != null) clientOwners.put(id, owner);
+        if (closed) {
+            closeAndRemove(map, id);
+            throw new IllegalStateException("MCP session is closed");
+        }
         return id;
     }
 
@@ -347,6 +390,7 @@ public final class HandleRegistry implements Closeable {
     private void removeShell(String id) {
         shells.remove(id);
         created.remove(id);
+        clientOwners.remove(id);
         shellSshOwners.remove(id);
         interactiveShells.remove(id);
     }
@@ -354,6 +398,7 @@ public final class HandleRegistry implements Closeable {
     private void removeExpectShell(String id) {
         expectShells.remove(id);
         created.remove(id);
+        clientOwners.remove(id);
         expectShellOwners.remove(id);
         expectShellParents.remove(id);
         expectShellPrivilegeHops.remove(id);
@@ -370,6 +415,7 @@ public final class HandleRegistry implements Closeable {
     private <T> boolean closeAndRemove(ConcurrentMap<String, T> map, String id) {
         T value = map.remove(id);
         created.remove(id);
+        clientOwners.remove(id);
         if (value == null) {
             return false;
         }

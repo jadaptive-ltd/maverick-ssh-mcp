@@ -45,6 +45,7 @@ public final class McpRuntime implements AutoCloseable {
     private final HandleRegistry registry = new HandleRegistry();
     private final SshTeamService sshTeamService;
     private final ToolGate toolGate;
+    private SshConnectionGate sshConnectionGate;
     private final Mode mode;
     private final String bindHost;
     private final int bindPort;
@@ -60,6 +61,47 @@ public final class McpRuntime implements AutoCloseable {
 
     private Consumer<ServletContextHandler> httpContextCustomizer;
     private Predicate<String> additionalBearerTokenValidator;
+    private ScopedMcpBearerTokens directTokens;
+    private SshAuthenticationBroker authentication;
+    private AutoCloseable authManagement;
+    private Path persistentStateDirectory;
+
+    /** Sets the root for credential storage. Existing explicit OAuth and device stores keep their paths. */
+    public synchronized McpRuntime setPersistentStateDirectory(Path directory) {
+        ensureNotStarted();
+        if (authentication != null) throw new IllegalStateException("Authentication storage is already configured");
+        this.persistentStateDirectory = Objects.requireNonNull(directory);
+        return this;
+    }
+
+    public synchronized void enableLocalAuthentication(Duration timeout) throws IOException {
+        enableLocalAuthentication(timeout, null);
+    }
+
+    /** Uses the supplied provider in preference to provider selection from the environment. */
+    public synchronized void enableLocalAuthentication(Duration timeout, InteractionProvider provider) throws IOException {
+        ensureNotStarted();
+        if (authentication != null) throw new IllegalStateException("Local authentication is already enabled");
+        if (timeout.isZero() || timeout.isNegative()) throw new IllegalArgumentException("Invalid authentication timeout");
+        var vault = AuthHsmConfiguration.open(System.getenv(),
+                McpStorage.persistentDirectory(persistentStateDirectory, oauthStateDirectory));
+        var broker = new SshAuthenticationBroker(timeout, vault);
+        try {
+            if (provider == null) {
+                String name = System.getenv().getOrDefault("MAVERICK_AUTH_INTERACTION_PROVIDER", "local");
+                provider = name.equals("local") ? LocalInteractionProvider.create(broker) :
+                        java.util.ServiceLoader.load(InteractionProvider.class).stream()
+                                .map(java.util.ServiceLoader.Provider::get).filter(candidate -> name.equals(candidate.name()))
+                                .findFirst().orElseThrow(() -> new IOException("Unknown authentication interaction provider"));
+            }
+            broker.setInteractionProvider(provider);
+            authManagement = provider.start(broker.providerRequests());
+            authentication = broker;
+        } catch (IOException | RuntimeException | java.util.ServiceConfigurationError exception) {
+            broker.close();
+            throw exception;
+        }
+    }
     private boolean started;
     private McpSyncServer mcpServer;
     private Server httpServer;
@@ -149,6 +191,42 @@ public final class McpRuntime implements AutoCloseable {
         return this;
     }
 
+    /** Replaces the static direct credential with independently scoped MCP credentials. */
+    public synchronized void setDirectBearerTokens(
+            java.util.function.Function<String, DirectBearerAccess> resolver) {
+        setDirectBearerTokens(resolver, id -> true);
+    }
+
+    public synchronized void setDirectBearerTokens(java.util.function.Function<String, DirectBearerAccess> resolver,
+            java.util.function.Predicate<String> active) {
+        ensureNotStarted();
+        if (mode != Mode.HTTP) {
+            throw new IllegalStateException("Direct bearer credentials require HTTP mode");
+        }
+        directTokens = new ScopedMcpBearerTokens(resolver, active, this::createHttpTransport,
+                (spec, handles, gate) -> buildServer(spec, handles, gate, true));
+    }
+
+    public void revokeDirectBearerToken(String id) {
+        if (directTokens != null) {
+            directTokens.revoke(id);
+        }
+    }
+
+    public record DirectBearerAccess(String id, java.time.Instant expiresAt, SshConnectionGate gate) {
+        public DirectBearerAccess {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(expiresAt);
+            Objects.requireNonNull(gate);
+        }
+    }
+
+    private HttpServletStreamableServerTransportProvider createHttpTransport() {
+        return HttpServletStreamableServerTransportProvider.builder()
+                .jsonMapper(mcpJsonMapper).mcpEndpoint(normalizedEndpoint())
+                .keepAliveInterval(Duration.ofSeconds(15)).build();
+    }
+
     public synchronized void start() throws Exception {
         ensureNotStarted();
         started = true;
@@ -159,11 +237,7 @@ public final class McpRuntime implements AutoCloseable {
             return;
         }
 
-        HttpServletStreamableServerTransportProvider transport = HttpServletStreamableServerTransportProvider.builder()
-                .jsonMapper(mcpJsonMapper)
-                .mcpEndpoint(normalizedEndpoint())
-                .keepAliveInterval(Duration.ofSeconds(15))
-                .build();
+        var transport = createHttpTransport();
 
         mcpServer = buildServer(McpServer.sync(transport));
         httpServer = new Server();
@@ -174,17 +248,17 @@ public final class McpRuntime implements AutoCloseable {
 
         ServletContextHandler context = new ServletContextHandler(ServletContextHandler.NO_SESSIONS);
         context.setContextPath("/");
-        if (oauthProvider != null) {
+        if (directTokens == null && oauthProvider != null) {
             oauthServlet = new McpOAuthServlet(normalizedEndpoint(), oauthIssuer, oauthProvider,
                     mcpJsonMapper, oauthStateDirectory);
             ServletHolder oauthHolder = new ServletHolder(oauthServlet);
             context.addServlet(oauthHolder, "/oauth/*");
             context.addServlet(oauthHolder, "/.well-known/*");
         }
-        if (mcpToken != null || oauthServlet != null || additionalBearerTokenValidator != null) {
+        if (directTokens != null || mcpToken != null || oauthServlet != null || additionalBearerTokenValidator != null) {
             context.addFilter(
                     new FilterHolder(new BearerTokenFilter(
-                            mcpToken, oauthServlet, additionalBearerTokenValidator)),
+                            directTokens == null ? mcpToken : null, oauthServlet, additionalBearerTokenValidator, directTokens)),
                     normalizedEndpoint() + "/*",
                     EnumSet.of(DispatcherType.REQUEST));
         }
@@ -194,6 +268,7 @@ public final class McpRuntime implements AutoCloseable {
         }
         httpServer.setHandler(context);
         httpServer.start();
+        if (directTokens != null) directTokens.start();
     }
 
     public void blockUntilStopped() throws Exception {
@@ -213,6 +288,14 @@ public final class McpRuntime implements AutoCloseable {
 
     @Override
     public void close() {
+        if (authManagement != null) {
+            try {
+                authManagement.close();
+            } catch (Exception ignored) {
+            }
+        }
+        if (authentication != null) authentication.close();
+        if (directTokens != null) directTokens.close();
         try {
             registry.close();
         }
@@ -237,13 +320,18 @@ public final class McpRuntime implements AutoCloseable {
             }
         }
 
-        if (oauthProvider != null) {
+        if (directTokens == null && oauthProvider != null) {
             try {
                 oauthProvider.close();
             }
             catch (Exception ignored) {
             }
         }
+    }
+
+    public synchronized void setSshConnectionGate(SshConnectionGate gate) {
+        ensureNotStarted();
+        sshConnectionGate = java.util.Objects.requireNonNull(gate);
     }
 
     private void ensureNotStarted() {
@@ -253,8 +341,13 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification) {
-        McpToolset.register(specification, registry, toolGate, sshTeamService, updateService,
-                debugRequests, mode == Mode.STDIO);
+        return buildServer(specification, registry, sshConnectionGate, false);
+    }
+
+    private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification, HandleRegistry handles,
+            SshConnectionGate gate, boolean scoped) {
+        McpToolset.register(specification, handles, toolGate, sshTeamService, updateService,
+                debugRequests, mode == Mode.STDIO, gate, scoped, authentication);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
                 .instructions("Maverick Synergy MCP server. Use handle-based tools for SSH, stateless ssh_exec commands, interactive shells, local sockets, SFTP, tunnels, and SCP workflows.")
@@ -290,11 +383,7 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private static Path defaultOAuthStateDirectory() {
-        String configured = System.getenv("MCP_OAUTH_STATE_DIR");
-        if (configured != null && !configured.isBlank()) {
-            return Path.of(configured.trim());
-        }
-        return Path.of(System.getProperty("user.home"), ".sshteam-mcp");
+        return McpStorage.oauthDirectory(null);
     }
 
     static boolean updateChecksEnabled(String configured) {
@@ -314,14 +403,16 @@ public final class McpRuntime implements AutoCloseable {
         private final String expectedToken;
         private final McpOAuthServlet oauthServlet;
         private final Predicate<String> additionalValidator;
+        private final ScopedMcpBearerTokens directTokens;
 
         private BearerTokenFilter(
                 String token,
                 McpOAuthServlet oauthServlet,
-                Predicate<String> additionalValidator) {
+                Predicate<String> additionalValidator, ScopedMcpBearerTokens directTokens) {
             this.expectedToken = token;
             this.oauthServlet = oauthServlet;
             this.additionalValidator = additionalValidator;
+            this.directTokens = directTokens;
         }
 
         @Override
@@ -346,6 +437,9 @@ public final class McpRuntime implements AutoCloseable {
             String bearerToken = authorization != null && authorization.regionMatches(true, 0, "Bearer ", 0, 7)
                     ? authorization.substring(7)
                     : null;
+            if (directTokens != null && bearerToken != null && directTokens.serve(bearerToken, request, response)) {
+                return;
+            }
             boolean staticTokenAccepted = expectedToken != null && expectedToken.equals(bearerToken);
             boolean oauthTokenAccepted = oauthServlet != null && oauthServlet.acceptsAccessToken(bearerToken);
             boolean additionalTokenAccepted = false;

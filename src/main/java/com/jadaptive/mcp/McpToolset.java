@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -79,7 +80,8 @@ final class McpToolset {
 
     @SuppressWarnings("unused")
 	static void register(McpServer.SyncSpecification<?> spec, HandleRegistry registry, ToolGate toolGate,
-            SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode) {
+            SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
+            SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication) {
         McpToolsetHelpers.debugRequests = debugRequests;
         McpToolsetHelpers.stdioMode = stdioMode;
 
@@ -89,380 +91,388 @@ final class McpToolset {
                 """),
                 (exchange, request) -> getVersion(updateService));
 
-        spec.toolCall(tool("sshteam_register", "Register this MCP runtime as an SSH Team device using OAuth device flow.",
-                """
-                {"type":"object","required":["serverUrl"],"properties":{"serverUrl":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"scope":{"type":"string","default":"signing"},"deviceName":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"waitForAuthorization":{"type":"boolean","default":false},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshteamRegister(args, sshTeamService)));
+        if (!scoped) {
+            spec.toolCall(tool("sshteam_register", "Register this MCP runtime as an SSH Team device using OAuth device flow.",
+                    """
+                    {"type":"object","required":["serverUrl"],"properties":{"serverUrl":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"scope":{"type":"string","default":"signing"},"deviceName":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"waitForAuthorization":{"type":"boolean","default":false},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshteamRegister(args, sshTeamService)));
 
-        spec.toolCall(tool("sshteam_status", "List local SSH Team registrations and token state.",
-                """
-                {"type":"object","properties":{"serverUrl":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshteamStatus(args, sshTeamService)));
+            spec.toolCall(tool("sshteam_status", "List local SSH Team registrations and token state.",
+                    """
+                    {"type":"object","properties":{"serverUrl":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshteamStatus(args, sshTeamService)));
 
-        spec.toolCall(tool("sshteam_register_poll", "Poll SSH Team OAuth device flow using a previously returned device code.",
-                """
-                {"type":"object","required":["serverUrl","deviceCode"],"properties":{"serverUrl":{"type":"string"},"deviceCode":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"verificationUri":{"type":"string"},"userCode":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshteamRegisterPoll(args, sshTeamService)));
+            spec.toolCall(tool("sshteam_register_poll", "Poll SSH Team OAuth device flow using a previously returned device code.",
+                    """
+                    {"type":"object","required":["serverUrl","deviceCode"],"properties":{"serverUrl":{"type":"string"},"deviceCode":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"verificationUri":{"type":"string"},"userCode":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshteamRegisterPoll(args, sshTeamService)));
 
-        spec.toolCall(tool("sshteam_revoke_device", "Revoke an SSH Team device by id.",
-                """
-                {"type":"object","required":["deviceId"],"properties":{"serverUrl":{"type":"string"},"deviceId":{"type":"string"},"ignoreSslTrust":{"type":"boolean","default":false}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshteamRevokeDevice(args, sshTeamService)));
+            spec.toolCall(tool("sshteam_revoke_device", "Revoke an SSH Team device by id.",
+                    """
+                    {"type":"object","required":["deviceId"],"properties":{"serverUrl":{"type":"string"},"deviceId":{"type":"string"},"ignoreSslTrust":{"type":"boolean","default":false}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshteamRevokeDevice(args, sshTeamService)));
+        }
 
-        spec.toolCall(tool("ssh_connect", "Open an SSH connection and return a handle.",
+        spec.toolCall(tool("ssh_connect", sshConnectionGate == null
+                ? "Open an SSH connection and return a handle."
+                : "Open an SSH connection using an allowed server alias and username, and return a handle.",
                 """
-                {"type":"object","required":["host","username"],"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"password":{"type":"string"},"privateKeyPath":{"type":"string"},"privateKeyPassphrase":{"type":"string"},"keyboardInteractivePassword":{"type":"boolean","default":false},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0,"description":"Override the established SSH connection idle timeout in seconds. Use 0 to disable it."},"sshTeamEnabled":{"type":"boolean","default":true},"fallbackAuthentication":{"type":"boolean","default":true},"sshTeamServer":{"type":"string"},"sshTeamIgnoreSslTrust":{"type":"boolean","default":false},"sshTeamCertificateType":{"type":"string","default":"ED25519"},"sshTeamTimezone":{"type":"string"},"confirm":{"type":"boolean","default":false}}}
+                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshConnect(args, registry, sshTeamService)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, exchange.sessionId())));
+        for (String operation : List.of("status", "complete", "cancel")) {
+            spec.toolCall(tool("ssh_auth_" + operation,
+                    "Check or resume an SSH authentication request after the user responds in their terminal.",
+                    """
+                    {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> authenticationResult(authentication, registry, exchange.sessionId(), operation,
+                            request.arguments()));
+        }
 
         spec.toolCall(tool("ssh_status", "Get status for one SSH handle.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sshHandle\"],\"properties\":{\"sshHandle\":{\"type\":\"string\"}}" +
                         "}"),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshStatus(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshStatus(args, registry)));
 
         spec.toolCall(tool("ssh_exec",
                 "Execute one command using an SSH exec request and wait for completion. Each call is stateless; shell state, environment changes, and working-directory changes are not retained. Include any required directory change in the command, for example: cd foo && ./run.",
                 """
                 {"type":"object","required":["sshHandle","command"],"properties":{"sshHandle":{"type":"string"},"command":{"type":"string"},"timeoutMs":{"type":"integer","default":30000},"charset":{"type":"string","default":"UTF-8"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sshExec(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshExec(args, registry)));
 
         spec.toolCall(tool("ssh_close", "Close an SSH handle.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sshHandle\"],\"properties\":{\"sshHandle\":{\"type\":\"string\"}}" +
                         "}"),
-                (exchange, request) -> runGated(toolGate, registry, request,
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("ssh", registry.closeSsh(stringArg(args, "sshHandle", true)))));
 
-        spec.toolCall(tool("socket_open", "Open a local raw TCP socket and return a handle.",
-                """
-                {"type":"object","required":["host","port"],"properties":{"host":{"type":"string"},"port":{"type":"integer"},"connectTimeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketOpen(args, registry)));
+        if (authentication == null && !scoped && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
+            spec.toolCall(tool("socket_open", "Open a local raw TCP socket and return a handle.",
+                    """
+                    {"type":"object","required":["host","port"],"properties":{"host":{"type":"string"},"port":{"type":"integer"},"connectTimeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketOpen(args, registry)));
 
-        spec.toolCall(tool("socket_status", "Get status and metadata for one socket handle.",
-                """
-                {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketStatus(args, registry)));
+            spec.toolCall(tool("socket_status", "Get status and metadata for one socket handle.",
+                    """
+                    {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketStatus(args, registry)));
 
-        spec.toolCall(tool("socket_set_options", "Update options on an open socket handle.",
-                """
-                {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketSetOptions(args, registry)));
+            spec.toolCall(tool("socket_set_options", "Update options on an open socket handle.",
+                    """
+                    {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketSetOptions(args, registry)));
 
-        spec.toolCall(tool("socket_write", "Write bytes to an open socket handle.",
-                """
-                {"type":"object","required":["socketHandle","data"],"properties":{"socketHandle":{"type":"string"},"data":{"type":"string"},"base64":{"type":"boolean","default":false},"flush":{"type":"boolean","default":true}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketWrite(args, registry)));
+            spec.toolCall(tool("socket_write", "Write bytes to an open socket handle.",
+                    """
+                    {"type":"object","required":["socketHandle","data"],"properties":{"socketHandle":{"type":"string"},"data":{"type":"string"},"base64":{"type":"boolean","default":false},"flush":{"type":"boolean","default":true}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketWrite(args, registry)));
 
-        spec.toolCall(tool("socket_read", "Read bytes from an open socket handle.",
-                """
-                {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"},"maxBytes":{"type":"integer","default":8192},"waitMs":{"type":"integer","default":250},"base64":{"type":"boolean","default":false}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketRead(args, registry)));
+            spec.toolCall(tool("socket_read", "Read bytes from an open socket handle.",
+                    """
+                    {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"},"maxBytes":{"type":"integer","default":8192},"waitMs":{"type":"integer","default":250},"base64":{"type":"boolean","default":false}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketRead(args, registry)));
 
-        spec.toolCall(tool("socket_close", "Close a socket handle.",
-                """
-                {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request,
-                        args -> closeResult("socket", registry.closeSocket(stringArg(args, "socketHandle", true)))));
+            spec.toolCall(tool("socket_close", "Close a socket handle.",
+                    """
+                    {"type":"object","required":["socketHandle"],"properties":{"socketHandle":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                            args -> closeResult("socket", registry.closeSocket(stringArg(args, "socketHandle", true)))));
 
-        spec.toolCall(tool("socket_listen_open", "Open a local listening socket and return a listener handle.",
-                """
-                {"type":"object","required":["bindPort"],"properties":{"bindAddress":{"type":"string","default":"127.0.0.1"},"bindPort":{"type":"integer"},"backlog":{"type":"integer","default":50},"options":{"type":"object","properties":{"reuseAddress":{"type":"boolean"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"}}}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketListenOpen(args, registry)));
+            spec.toolCall(tool("socket_listen_open", "Open a local listening socket and return a listener handle.",
+                    """
+                    {"type":"object","required":["bindPort"],"properties":{"bindAddress":{"type":"string","default":"127.0.0.1"},"bindPort":{"type":"integer"},"backlog":{"type":"integer","default":50},"options":{"type":"object","properties":{"reuseAddress":{"type":"boolean"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"}}}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketListenOpen(args, registry)));
 
-        spec.toolCall(tool("socket_listen_accept", "Accept a connection from a listener handle and return a socket handle.",
-                """
-                {"type":"object","required":["socketListenerHandle"],"properties":{"socketListenerHandle":{"type":"string"},"timeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> socketListenAccept(args, registry)));
+            spec.toolCall(tool("socket_listen_accept", "Accept a connection from a listener handle and return a socket handle.",
+                    """
+                    {"type":"object","required":["socketListenerHandle"],"properties":{"socketListenerHandle":{"type":"string"},"timeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketListenAccept(args, registry)));
 
-        spec.toolCall(tool("socket_listen_close", "Close a listener socket handle.",
-                """
-                {"type":"object","required":["socketListenerHandle"],"properties":{"socketListenerHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request,
-                        args -> closeResult("socketlistener", registry.closeSocketListener(stringArg(args, "socketListenerHandle", true)))));
+            spec.toolCall(tool("socket_listen_close", "Close a listener socket handle.",
+                    """
+                    {"type":"object","required":["socketListenerHandle"],"properties":{"socketListenerHandle":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                            args -> closeResult("socketlistener", registry.closeSocketListener(stringArg(args, "socketListenerHandle", true)))));
+        }
 
         spec.toolCall(tool("shell_open", "Open an interactive shell or legacy exec channel on an SSH connection. Use ssh_exec for a single stateless command.",
                 """
                 {"type":"object","required":["sshHandle"],"properties":{"sshHandle":{"type":"string"},"pty":{"type":"boolean","default":true},"term":{"type":"string","default":"xterm"},"cols":{"type":"integer","default":120},"rows":{"type":"integer","default":40},"command":{"type":"string"},"timeoutMs":{"type":"integer","default":30000}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> shellOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellOpen(args, registry)));
 
         spec.toolCall(tool("shell_write", "Write data to an open shell handle.",
                 """
                 {"type":"object","required":["shellHandle","data"],"properties":{"shellHandle":{"type":"string"},"data":{"type":"string"},"appendNewline":{"type":"boolean","default":true}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> shellWrite(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellWrite(args, registry)));
 
         spec.toolCall(tool("shell_read", "Read available stdout/stderr bytes from a shell handle.",
                 """
                 {"type":"object","required":["shellHandle"],"properties":{"shellHandle":{"type":"string"},"maxBytes":{"type":"integer","default":8192},"base64":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> shellRead(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellRead(args, registry)));
 
         spec.toolCall(tool("shell_close", "Close a shell handle.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"shellHandle\"],\"properties\":{\"shellHandle\":{\"type\":\"string\"}}" +
                         "}"),
-                (exchange, request) -> runGated(toolGate, registry, request,
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("shell", registry.closeShell(stringArg(args, "shellHandle", true)))));
 
         spec.toolCall(tool("expect_open", "Create an ExpectShell from an existing shell handle and return an expectShellHandle.",
                 """
-                {"type":"object","required":["shellHandle"],"properties":{"shellHandle":{"type":"string"},"os":{"type":"string"},"startupTimeoutSeconds":{"type":"integer","default":30},"detectSettings":{"type":"boolean","default":true},"encoding":{"type":"string"},"passwordPrompt":{"type":"string"},"passwordErrorText":{"type":"string"}}}
+                {"type":"object","required":["shellHandle"],"properties":{"shellHandle":{"type":"string"},"os":{"type":"string"},"startupTimeoutSeconds":{"type":"integer","default":30},"detectSettings":{"type":"boolean","default":true},"encoding":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellOpen(args, registry)));
 
         spec.toolCall(tool("expect_close", "Close an expectShellHandle.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request,
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("expectshell", registry.closeExpectShell(stringArg(args, "expectShellHandle", true)))));
 
         spec.toolCall(tool("expect_get_character_encoding", "Get the configured character encoding for an expect shell.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellGetCharacterEncoding(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetCharacterEncoding(args, registry)));
 
         spec.toolCall(tool("expect_set_character_encoding", "Set the character encoding for an expect shell.",
                 """
                 {"type":"object","required":["expectShellHandle","characterEncoding"],"properties":{"expectShellHandle":{"type":"string"},"characterEncoding":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellSetCharacterEncoding(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellSetCharacterEncoding(args, registry)));
 
         spec.toolCall(tool("expect_set_shell_init_timeout", "Set the global ExpectShell shell-init timeout (legacy static setting).",
                 """
                 {"type":"object","required":["timeoutMs"],"properties":{"timeoutMs":{"type":"integer"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, McpToolset::expectShellSetShellInitTimeout));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, McpToolset::expectShellSetShellInitTimeout));
 
         spec.toolCall(tool("expect_in_startup", "Check whether the expect shell is still in startup detection mode.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellInStartup(args, registry)));
-
-        spec.toolCall(tool("expect_su", "Run su and return a child expectShellHandle when successful.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"password":{"type":"string"},"passwordPrompt":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellSu(args, registry)));
-
-        spec.toolCall(tool("expect_sudo", "Run sudo and return process status, output, and exit code.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"password":{"type":"string"},"promptExpression":{"type":"string"},"waitFor":{"type":"boolean","default":true}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellSudo(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellInStartup(args, registry)));
 
         spec.toolCall(tool("expect_is_closed", "Check whether an expect shell has been closed.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellIsClosed(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellIsClosed(args, registry)));
 
         spec.toolCall(tool("expect_exit", "Exit the current shell and close the expect shell handle.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellExit(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExit(args, registry)));
 
         spec.toolCall(tool("expect_get_newline", "Get the newline sequence used by the remote shell OS profile.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellGetNewline(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetNewline(args, registry)));
 
         spec.toolCall(tool("expect_execute_with_output", "Execute a command and return command output.",
                 """
                 {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellExecuteWithOutput(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteWithOutput(args, registry)));
 
         spec.toolCall(tool("expect_execute_with_exit_code", "Execute a command and return its exit code.",
                 """
                 {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellExecuteWithExitCode(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteWithExitCode(args, registry)));
 
         spec.toolCall(tool("expect_execute", "Execute a command without returning output.",
                 """
                 {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellExecute(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecute(args, registry)));
 
         spec.toolCall(tool("expect_execute_command", "Execute a command with advanced options and return process status.",
                 """
                 {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"matchPromptMarker":{"type":"boolean","default":false},"consume":{"type":"boolean","default":true},"charset":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellExecuteCommand(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteCommand(args, registry)));
 
         spec.toolCall(tool("expect_get_num_commands_executed", "Get the number of commands executed through this expect shell.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellGetNumCommandsExecuted(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetNumCommandsExecuted(args, registry)));
 
         spec.toolCall(tool("expect_get_os_type", "Get the legacy OS type code detected by expect shell.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellGetOsType(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetOsType(args, registry)));
 
         spec.toolCall(tool("expect_get_os_description", "Get the detected OS description for this expect shell.",
                 """
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> expectShellGetOsDescription(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetOsDescription(args, registry)));
 
         spec.toolCall(tool("sftp_open", "Open an SFTP client from an SSH handle.",
                 """
                 {"type":"object","required":["sshHandle"],"properties":{"sshHandle":{"type":"string"},"remotePath":{"type":"string","default":"/"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpOpen(args, registry)));
 
         spec.toolCall(tool("sftp_close", "Close an SFTP handle.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sftpHandle\"],\"properties\":{\"sftpHandle\":{\"type\":\"string\"}}" +
                         "}"),
-                (exchange, request) -> runGated(toolGate, registry, request,
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("sftp", registry.closeSftp(stringArg(args, "sftpHandle", true)))));
 
         spec.toolCall(tool("sftp_pwd", "Get the current remote working directory of an SFTP client.",
                 """
                 {"type":"object","required":["sftpHandle"],"properties":{"sftpHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpPwd(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpPwd(args, registry)));
 
         spec.toolCall(tool("sftp_cd", "Change the current remote working directory of an SFTP client.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpCd(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpCd(args, registry)));
 
         spec.toolCall(tool("sftp_ls", "List files in a remote directory.",
                 """
                 {"type":"object","required":["sftpHandle"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"filter":{"type":"string"},"regexFilter":{"type":"boolean","default":false},"maximumFiles":{"type":"integer","default":0}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpLs(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpLs(args, registry)));
 
         spec.toolCall(tool("sftp_stat", "Get attributes of a remote file or directory.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"followLink":{"type":"boolean","default":true}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpStat(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpStat(args, registry)));
 
         spec.toolCall(tool("sftp_mkdir", "Create a remote directory.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"parents":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpMkdir(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpMkdir(args, registry)));
 
         spec.toolCall(tool("sftp_rmdir", "Remove a remote directory.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpRmdir(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpRmdir(args, registry)));
 
         spec.toolCall(tool("sftp_rm", "Remove a remote file or directory tree.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"recursive":{"type":"boolean","default":false},"force":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpRm(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpRm(args, registry)));
 
         spec.toolCall(tool("sftp_rename", "Rename a remote file or directory.",
                 """
                 {"type":"object","required":["sftpHandle","oldPath","newPath"],"properties":{"sftpHandle":{"type":"string"},"oldPath":{"type":"string"},"newPath":{"type":"string"},"posix":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpRename(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpRename(args, registry)));
 
         spec.toolCall(tool("sftp_symlink", "Create a symbolic link on the remote server.",
                 """
                 {"type":"object","required":["sftpHandle","target","linkPath"],"properties":{"sftpHandle":{"type":"string"},"target":{"type":"string"},"linkPath":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpSymlink(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpSymlink(args, registry)));
 
         spec.toolCall(tool("sftp_chmod", "Change permissions of a remote file or directory.",
                 """
                 {"type":"object","required":["sftpHandle","path","permissions"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"permissions":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpChmod(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpChmod(args, registry)));
 
         spec.toolCall(tool("sftp_chown", "Change owner/group of a remote file or directory.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"owner":{"type":"string"},"group":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpChown(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpChown(args, registry)));
 
         spec.toolCall(tool("sftp_file_open", "Open a remote file for random access and return an SFTP file handle.",
                 """
                 {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"read":{"type":"boolean","default":true},"write":{"type":"boolean","default":false},"create":{"type":"boolean","default":false},"truncate":{"type":"boolean","default":false},"append":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpFileOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileOpen(args, registry)));
 
         spec.toolCall(tool("sftp_file_read", "Read bytes from an open SFTP file handle at a given offset.",
                 """
                 {"type":"object","required":["sftpFileHandle","offset","length"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"type":"integer"},"length":{"type":"integer"},"base64":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpFileRead(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileRead(args, registry)));
 
         spec.toolCall(tool("sftp_file_write", "Write bytes to an open SFTP file handle at a given offset.",
                 """
                 {"type":"object","required":["sftpFileHandle","offset","data"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"type":"integer"},"data":{"type":"string"},"base64":{"type":"boolean","default":true}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> sftpFileWrite(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileWrite(args, registry)));
 
         spec.toolCall(tool("sftp_file_close", "Close an SFTP file handle.",
                 """
                 {"type":"object","required":["sftpFileHandle"],"properties":{"sftpFileHandle":{"type":"string"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, request,
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("sftpfile", registry.closeSftpFile(stringArg(args, "sftpFileHandle", true)))));
 
-        spec.toolCall(tool("tunnel_open_local", "Open a local tunnel and return a handle.",
-                """
-                {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> tunnelOpenLocal(args, registry)));
+        if (authentication == null && !scoped && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
+            spec.toolCall(tool("tunnel_open_local", "Open a local tunnel and return a handle.",
+                    """
+                    {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> tunnelOpenLocal(args, registry)));
 
-        spec.toolCall(tool("tunnel_open_remote", "Open a remote tunnel and return a handle.",
-                """
-                {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> tunnelOpenRemote(args, registry)));
+            spec.toolCall(tool("tunnel_open_remote", "Open a remote tunnel and return a handle.",
+                    """
+                    {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> tunnelOpenRemote(args, registry)));
 
-        spec.toolCall(tool("tunnel_close", "Close a tunnel handle.",
-                "{" +
-                        "\"type\":\"object\",\"required\":[\"tunnelHandle\"],\"properties\":{\"tunnelHandle\":{\"type\":\"string\"}}" +
-                        "}"),
-                (exchange, request) -> runGated(toolGate, registry, request,
-                        args -> closeResult("tunnel", registry.closeTunnel(stringArg(args, "tunnelHandle", true)))));
+            spec.toolCall(tool("tunnel_close", "Close a tunnel handle.",
+                    "{" +
+                            "\"type\":\"object\",\"required\":[\"tunnelHandle\"],\"properties\":{\"tunnelHandle\":{\"type\":\"string\"}}" +
+                            "}"),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                            args -> closeResult("tunnel", registry.closeTunnel(stringArg(args, "tunnelHandle", true)))));
+        }
 
-        spec.toolCall(tool("scp_copy_to", "Upload files to a remote host using legacy SCP via an SSH handle.",
-                """
-                {"type":"object","required":["sshHandle","localPath","remotePath"],"properties":{"sshHandle":{"type":"string"},"localPath":{"type":"string"},"remotePath":{"type":"string"},"recursive":{"type":"boolean","default":false}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> scpCopyTo(args, registry)));
+        if (authentication == null && !scoped && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
+            spec.toolCall(tool("scp_copy_to", "Upload files to a remote host using legacy SCP via an SSH handle.",
+                    """
+                    {"type":"object","required":["sshHandle","localPath","remotePath"],"properties":{"sshHandle":{"type":"string"},"localPath":{"type":"string"},"remotePath":{"type":"string"},"recursive":{"type":"boolean","default":false}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> scpCopyTo(args, registry)));
 
-        spec.toolCall(tool("scp_copy_from", "Download files from a remote host using legacy SCP via an SSH handle.",
-                """
-                {"type":"object","required":["sshHandle","remotePath","localPath"],"properties":{"sshHandle":{"type":"string"},"remotePath":{"type":"string"},"localPath":{"type":"string"},"recursive":{"type":"boolean","default":false}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, request, args -> scpCopyFrom(args, registry)));
+            spec.toolCall(tool("scp_copy_from", "Download files from a remote host using legacy SCP via an SSH handle.",
+                    """
+                    {"type":"object","required":["sshHandle","remotePath","localPath"],"properties":{"sshHandle":{"type":"string"},"remotePath":{"type":"string"},"localPath":{"type":"string"},"recursive":{"type":"boolean","default":false}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> scpCopyFrom(args, registry)));
+        }
 
         spec.resources(
                 new SyncResourceSpecification(
@@ -476,10 +486,12 @@ final class McpToolset {
                                 List.of(new McpSchema.TextResourceContents(
                                         request.uri(),
                                         "application/json",
-                                        asJson(registry.snapshot())))))
+                                        asJson(registry.snapshot(exchange.sessionId()))))))
                 );
         
-        ServiceLoader.load(McpToolsetExtensions.class).forEach(extension -> extension.register(spec, registry, toolGate, sshTeamService));
+        if (!scoped) {
+            ServiceLoader.load(McpToolsetExtensions.class).forEach(extension -> extension.register(spec, registry, toolGate, sshTeamService));
+        }
 	}
     
     static McpSchema.CallToolResult getVersion(UpdateService updateService) {
@@ -489,111 +501,59 @@ final class McpToolset {
         return ok(payload);
     }
     
-    @SuppressWarnings("unused")
-	private static McpSchema.CallToolResult sshConnect(Map<String, Object> args, HandleRegistry registry,
-            SshTeamService sshTeamService) {
+    private static McpSchema.CallToolResult sshConnect(Map<String, Object> args, HandleRegistry registry,
+            SshTeamService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner) {
         try {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
             String username = stringArg(args, "username", true);
-            String password = stringArg(args, "password", false);
-            String privateKeyPath = stringArg(args, "privateKeyPath", false);
-            String privateKeyPassphrase = stringArg(args, "privateKeyPassphrase", false);
-            boolean keyboardInteractivePassword = boolArg(args, "keyboardInteractivePassword", false);
-            int connectTimeoutMs = intArg(args, "connectTimeoutMs", 30000);
-            Integer idleConnectionTimeoutSeconds = args.containsKey("idleConnectionTimeoutSeconds")
-                    ? intArg(args, "idleConnectionTimeoutSeconds", 0)
-                    : null;
-            if (idleConnectionTimeoutSeconds != null && idleConnectionTimeoutSeconds < 0) {
-                return error("ssh_connect requires idleConnectionTimeoutSeconds >= 0");
-            }
-            boolean sshTeamEnabled = boolArg(args, "sshTeamEnabled", true);
-            boolean fallbackAuthentication = boolArg(args, "fallbackAuthentication", true);
-            String sshTeamServer = stringArg(args, "sshTeamServer", false);
-            boolean sshTeamIgnoreSslTrust = boolArg(args, "sshTeamIgnoreSslTrust", false);
-            String sshTeamCertificateType = stringArg(args, "sshTeamCertificateType", false);
-            String sshTeamTimezone = stringArg(args, "sshTeamTimezone", false);
-
-            SshClientBuilder builder = SshClientBuilder.create()
-                    .withTarget(host, port)
-                    .withUsername(username)
-                    .withConnectTimeout(Duration.ofMillis(connectTimeoutMs));
-            
-            
-            builder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
-            applyIdleConnectionTimeout(builder, idleConnectionTimeoutSeconds);
-
-            boolean sshTeamCertAttempted = false;
-            if (sshTeamEnabled && sshTeamService.isRegistered(sshTeamServer)) {
-                builder.addAuthenticators(new SshTeamCertificateAuthenticator(
-                        sshTeamService,
-                        sshTeamServer,
-                        sshTeamIgnoreSslTrust,
-                        sshTeamCertificateType,
-                        sshTeamTimezone));
-                sshTeamCertAttempted = true;
-            }
-
-            if (password != null) {
-                builder.withPassword(password);
-            }
-            if (privateKeyPath != null) {
-                if (privateKeyPassphrase != null) {
-                    builder.withPrivateKeyFile(Path.of(privateKeyPath), (keyInfo) -> privateKeyPassphrase);
+            int timeout = intArg(args, "connectTimeoutMs", 30_000);
+            Integer idleTimeout = args.containsKey("idleConnectionTimeoutSeconds")
+                    ? intArg(args, "idleConnectionTimeoutSeconds", 0) : null;
+            if (owner == null || host.isBlank() || username.isBlank()
+                    || host.codePoints().anyMatch(Character::isISOControl)
+                    || username.codePoints().anyMatch(Character::isISOControl)
+                    || port < 1 || port > 65535 || timeout < 1 || timeout > 60_000
+                    || idleTimeout != null && idleTimeout < 0) return error("Invalid SSH destination or timeout.");
+            SshConnectionGate.Target target = gate == null ? null
+                    : gate.authorize(host, args.containsKey("port") ? port : null, username);
+            if (gate != null && target == null) return error("SSH connection denied by node policy");
+            String destination = target == null ? host : target.host();
+            int destinationPort = target == null ? port : target.port();
+            var builder = SshClientBuilder.create().withTarget(destination, destinationPort)
+                    .withUsername(username).withConnectTimeout(Duration.ofMillis(timeout));
+            if (gate == null) builder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
+            if (broker == null) {
+                var connection = MaverickSshAuthentication.connect(builder, destination, destinationPort,
+                        target, teams, null, idleTimeout);
+                if (!connection.isAuthenticated()) {
+                    connection.close();
+                    return error("SSH authentication failed.");
                 }
-                else {
-                    builder.withPrivateKeyFile(Path.of(privateKeyPath));
-                }
+                return ok(sshConnectPayload(registry, connection, false, false, false));
             }
-            if (keyboardInteractivePassword && password != null) {
-                PasswordAuthenticator auth = PasswordAuthenticator.forPassword(password);
-                builder.addAuthenticators(new KeyboardInteractiveAuthenticator(new PasswordOverKeyboardInteractiveCallback(auth)));
-            }
-
-            try {
-                SshClient client = builder.build();
-                return ok(sshConnectPayload(registry, client, sshTeamEnabled, sshTeamCertAttempted, false));
-            }
-            catch (Exception firstFailure) {
-                if (shouldRetryWithoutSshTeam(fallbackAuthentication, sshTeamCertAttempted, firstFailure)) {
-                    SshClientBuilder fallbackBuilder = SshClientBuilder.create()
-                            .withTarget(host, port)
-                            .withUsername(username)
-                            .withConnectTimeout(Duration.ofMillis(connectTimeoutMs));
-                    fallbackBuilder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
-                    applyIdleConnectionTimeout(fallbackBuilder, idleConnectionTimeoutSeconds);
-                    if (password != null) {
-                        fallbackBuilder.withPassword(password);
-                    }
-                    if (privateKeyPath != null) {
-                        if (privateKeyPassphrase != null) {
-                            fallbackBuilder.withPrivateKeyFile(Path.of(privateKeyPath), (keyInfo) -> privateKeyPassphrase);
-                        }
-                        else {
-                            fallbackBuilder.withPrivateKeyFile(Path.of(privateKeyPath));
-                        }
-                    }
-                    if (keyboardInteractivePassword && password != null) {
-                        PasswordAuthenticator auth = PasswordAuthenticator.forPassword(password);
-                        fallbackBuilder.addAuthenticators(new KeyboardInteractiveAuthenticator(new PasswordOverKeyboardInteractiveCallback(auth)));
-                    }
-
-                    try {
-                        SshClient fallbackClient = fallbackBuilder.build();
-                        return ok(sshConnectPayload(registry, fallbackClient, sshTeamEnabled, sshTeamCertAttempted, true));
-                    }
-                    catch (Exception fallbackFailure) {
-                        firstFailure.addSuppressed(fallbackFailure);
-                        String fallbackMessage = fallbackFailure.getMessage() == null ? "unknown error" : fallbackFailure.getMessage();
-                        return error("ssh_connect failed after SSH Teams fallback: " + fallbackMessage);
-                    }
-                }
-                throw firstFailure;
-            }
+            var request = broker.start(owner, destination, destinationPort, username, interaction ->
+                    MaverickSshAuthentication.connect(builder, destination, destinationPort,
+                            target, teams, interaction, idleTimeout));
+            request.initial();
+            return ok(request.complete(registry));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            return error("SSH connection request interrupted.");
+        } catch (Exception exception) {
+            return error("SSH connection denied or failed. Check local policy and known_hosts.");
         }
-        catch (Exception e) {
-            return error("ssh_connect failed: " + e.getMessage());
+    }
+
+    private static McpSchema.CallToolResult authenticationResult(SshAuthenticationBroker broker,
+            HandleRegistry registry, String owner, String operation, Map<String, Object> args) {
+        if (broker == null || args == null || args.size() != 1 || !(args.get("requestId") instanceof String id)) {
+            return error("Authentication request unavailable.");
         }
+        var request = broker.get(id, owner);
+        if (request == null) return error("Authentication request unavailable.");
+        if (operation.equals("cancel")) request.fail("cancelled");
+        return ok(operation.equals("complete") ? request.complete(registry) : request.publicStatus());
     }
 
     private static void applyIdleConnectionTimeout(SshClientBuilder builder,
@@ -2014,10 +1974,19 @@ final class McpToolset {
     }
 
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
-            McpSchema.CallToolRequest request, ToolExecutor executor) {
+            String owner, McpSchema.CallToolRequest request, ToolExecutor executor) {
         // Immutable snapshot: the gate assesses exactly what the executor receives.
         Map<String, Object> args = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(toolArgs(request)));
         String toolName = request.name();
+        if (toolName.equals("ssh_connect") && !Set.of("host", "port", "username", "connectTimeoutMs",
+                "idleConnectionTimeoutSeconds", "confirm").containsAll(args.keySet())) {
+            return error("Unsupported SSH connection argument. Use the configured authentication interaction provider.");
+        }
+        if (args.keySet().stream().anyMatch(key -> key.toLowerCase(java.util.Locale.ROOT).contains("password")
+                || key.toLowerCase(java.util.Locale.ROOT).contains("passphrase"))) {
+            return error("Credentials are only accepted through the configured authentication interaction provider.");
+        }
+        if (!registry.handlesBelongTo(args, owner)) return error("Handle is unavailable to this MCP session.");
         Optional<StandardGatedTool> gatedTool = StandardGatedTool.fromToolName(toolName);
         if (gatedTool.isEmpty()) {
             return error("Unknown gated tool: " + toolName);
@@ -2038,7 +2007,7 @@ final class McpToolset {
             java.time.Instant startedAt = java.time.Instant.now();
             McpSchema.CallToolResult result = null;
             try {
-                result = executor.execute(args);
+                result = registry.inSession(owner, () -> executor.execute(args));
                 return result;
             }
             finally {

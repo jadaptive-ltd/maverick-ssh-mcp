@@ -90,7 +90,7 @@ class McpToolsetExpectShellTest {
         Set<String> expected = Set.of(
                 "expect_open", "expect_close", "expect_get_character_encoding",
                 "expect_set_character_encoding", "expect_set_shell_init_timeout", "expect_in_startup",
-                "expect_su", "expect_sudo", "expect_is_closed", "expect_exit", "expect_get_newline",
+                "expect_is_closed", "expect_exit", "expect_get_newline",
                 "expect_execute_with_output", "expect_execute_with_exit_code", "expect_execute",
                 "expect_execute_command", "expect_get_num_commands_executed", "expect_get_os_type",
                 "expect_get_os_description");

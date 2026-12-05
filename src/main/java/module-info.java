@@ -8,6 +8,7 @@ module com.jadaptive.mcp {
 	requires tools.jackson.databind;
 	requires info.picocli;
 	requires com.sshtools.synergy.client;
+	requires com.sshtools.agent;
 	requires com.jadaptive.hsm;
 	requires java.net.http;
 	requires jdk.httpserver;
@@ -24,4 +25,5 @@ module com.jadaptive.mcp {
 	uses SshTeamServiceExtension;
 	
 	opens com.jadaptive.mcp to info.picocli;
+    uses com.jadaptive.mcp.InteractionProvider;
 }

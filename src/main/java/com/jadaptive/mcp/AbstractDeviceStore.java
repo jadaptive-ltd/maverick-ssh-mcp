@@ -24,7 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Lightweight local DeviceStore for MCP runtime usage.
  *
- * Tokens are persisted under ~/.sshteam-mcp to support reuse across sessions.
+ * Tokens are persisted in the product state directory to support reuse across sessions.
  */
 public abstract class AbstractDeviceStore implements DeviceStore {
 

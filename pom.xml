@@ -5,7 +5,7 @@
 
     <groupId>com.jadaptive</groupId>
     <artifactId>maverick-ssh-mcp</artifactId>
-    <version>0.9.0-SNAPSHOT</version>
+    <version>0.10.0-SNAPSHOT</version>
     <name>Maverick SSH MCP Server</name>
     <description>MCP server for Maverick Synergy SSH workflows</description>
 
@@ -53,6 +53,20 @@
     </repositories>
 
     <dependencies>
+        <dependency>
+            <groupId>com.sshtools</groupId>
+            <artifactId>maverick-sshagent</artifactId>
+            <version>3.2.0</version>
+            <exclusions>
+                <exclusion><groupId>com.sshtools</groupId><artifactId>maverick-base</artifactId></exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>com.sshtools</groupId>
+            <artifactId>maverick-synergy-server</artifactId>
+            <version>${maverick.version}</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>uk.co.bithatch</groupId>
             <artifactId>artifact-version</artifactId>
@@ -425,6 +439,18 @@
                                             </mapper>
                                         </data>
                                         <data>
+                                            <type>file</type>
+                                            <src>${project.basedir}/src/main/launchers/maverick-auth</src>
+                                            <mapper>
+                                                <type>perm</type>
+                                                <strip>1</strip>
+                                                <prefix>/usr/bin</prefix>
+                                                <user>root</user>
+                                                <group>root</group>
+                                                <filemode>755</filemode>
+                                            </mapper>
+                                        </data>
+                                        <data>
                                             <type>directory</type>
                                             <src>${project.build.directory}/generated-manpages/man1</src>
                                             <includes>*.1.gz</includes>
@@ -501,6 +527,9 @@
                                     <sources>
                                         <source>
                                             <location>${project.build.directory}/maverick-ssh-mcp</location>
+                                        </source>
+                                        <source>
+                                            <location>${project.basedir}/src/main/launchers/maverick-auth</location>
                                         </source>
                                     </sources>
                                 </mapping>
@@ -843,9 +872,12 @@
                                             file="${project.build.directory}/maverick-ssh-mcp"
                                             tofile="${project.build.directory}/macos-root/Contents/MacOS/maverick-ssh-mcp"
                                             overwrite="true" />
+                                        <copy file="${project.basedir}/src/main/launchers/maverick-auth"
+                                            todir="${project.build.directory}/macos-root/Contents/MacOS" overwrite="true" />
                                         <setpermissions mode="755">
                                             <file
                                                 file="${project.build.directory}/macos-root/Contents/MacOS/maverick-ssh-mcp" />
+                                            <file file="${project.build.directory}/macos-root/Contents/MacOS/maverick-auth" />
                                         </setpermissions>
                                     </target>
                                 </configuration>
