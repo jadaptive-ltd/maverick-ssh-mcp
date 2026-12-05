@@ -344,22 +344,21 @@ pipeline {
                         exit 1
                     fi
 
-                    PUSH_LATEST=false
-                    case "${BRANCH_NAME:-main}" in
-                        main|master|release/*|release-*) PUSH_LATEST=true ;;
-                    esac
-
                     echo "$DOCKER_PASSWORD" | sudo docker login --username "$DOCKER_USERNAME" --password-stdin
 
                     sudo docker buildx create --name maverick-ssh-mcp-multiarch --driver docker-container --use || sudo docker buildx use maverick-ssh-mcp-multiarch
                     sudo docker buildx inspect --bootstrap
 
+                    PUBLISH_BRANCH="${BRANCH_NAME:-${GIT_BRANCH:-}}"
+                    PUBLISH_BRANCH="${PUBLISH_BRANCH#refs/heads/}"
+                    PUBLISH_BRANCH="${PUBLISH_BRANCH#refs/remotes/}"
+                    PUBLISH_BRANCH="${PUBLISH_BRANCH#origin/}"
                     TAG_ARGS="-t jadaptive/maverick-ssh-mcp:${FULL_VERSION}"
-                    if [ "$PUSH_LATEST" = true ]; then
-                        TAG_ARGS="$TAG_ARGS -t jadaptive/maverick-ssh-mcp:latest"
-                    else
-                        echo "Skipping latest tag push for branch '${BRANCH_NAME:-unknown}'."
-                    fi
+                    case "$PUBLISH_BRANCH" in
+                        develop) TAG_ARGS="$TAG_ARGS -t jadaptive/maverick-ssh-mcp:develop" ;;
+                        main|master|release/*|release-*) TAG_ARGS="$TAG_ARGS -t jadaptive/maverick-ssh-mcp:latest" ;;
+                        *) echo "Publishing only the versioned image for branch '${PUBLISH_BRANCH:-unknown}'." ;;
+                    esac
 
                     # shellcheck disable=SC2086
                     sudo docker buildx build \
