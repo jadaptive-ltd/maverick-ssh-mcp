@@ -34,7 +34,7 @@ pipeline {
                                 awk -F= '$1 != "gpg.keyname" { print }' "$BUILD_PROPERTIES" > "$WORKSPACE/jadaptive.build.nosign.properties"
                                 mvn -U -P native-image,linux-packages \
                                     -Dbuild.projectProperties="$WORKSPACE/jadaptive.build.nosign.properties" \
-                                    -Dathene.api=https://athene.jadaptive.com \
+                                    -Dathene.channel="$ATHENE_CHANNEL" -Dathene.api=https://athene.jadaptive.com \
                                     -Dathene.serverId=athene \
                                     -Dathene.repo=jadaptive \
                                     -Dbuild.number="${BUILD_NUMBER}" \
@@ -78,7 +78,7 @@ pipeline {
                                 awk -F= '$1 != "gpg.keyname" { print }' "$BUILD_PROPERTIES" > "$WORKSPACE/jadaptive.build.nosign.properties"
                                 mvn -U -P native-image,linux-packages \
                                     -Dbuild.projectProperties="$WORKSPACE/jadaptive.build.nosign.properties" \
-                                    -Dathene.api=https://athene.jadaptive.com \
+                                    -Dathene.channel="$ATHENE_CHANNEL" -Dathene.api=https://athene.jadaptive.com \
                                     -Dathene.serverId=athene \
                                     -Dathene.repo=jadaptive \
                                     -Dbuild.number="${BUILD_NUMBER}" \
@@ -121,7 +121,7 @@ pipeline {
                                     sh '''
                                         mvn -U -P native-image,macos-packages,amd64-packages \
                                         "-Dbuild.projectProperties=$BUILD_PROPERTIES" \
-                                        -Dathene.api=https://athene.jadaptive.com \
+                                        -Dathene.channel="$ATHENE_CHANNEL" -Dathene.api=https://athene.jadaptive.com \
                                         -Dathene.repo=jadaptive \
                                         -Dathene.serverId=athene \
                                         -Dathene.macos.sign.key=222d3c8e269a4e5f98e3c9575aa8e810 \
@@ -166,7 +166,7 @@ pipeline {
                                     sh '''
                                         mvn -U -P native-image,macos-packages \
                                         "-Dbuild.projectProperties=$BUILD_PROPERTIES" \
-                                        -Dathene.api=https://athene.jadaptive.com \
+                                        -Dathene.channel="$ATHENE_CHANNEL" -Dathene.api=https://athene.jadaptive.com \
                                         -Dathene.repo=jadaptive \
                                         -Dathene.serverId=athene \
                                         -Dathene.macos.sign.key=222d3c8e269a4e5f98e3c9575aa8e810 \
@@ -210,7 +210,7 @@ pipeline {
                             ) {
                                 
                                 withCredentials([string(credentialsId: 'windows-signing-etoken-pin', variable: 'SIGNING_PIN')]) {
-                                    bat 'mvn -U -P native-image,windows-signing,windows-packages clean deploy -Dbuild.projectProperties="%BUILD_PROPERTIES%" -Dbuild.number="%BUILD_NUMBER%" -Dfull.version="%FULL_VERSION%" -Dathene.serverId=athene -Dathene.api=https://athene.jadaptive.com -Dathene.repo=jadaptive -Dathene.windows.sign.type=safenet -Dathene.windows.sign.key="b69c9c2e8b5e40d3b5d0d3b97afb2baf" -Dathene.windows.sign.passphrase="%SIGNING_PIN%"'
+                                    bat 'mvn -U -P native-image,windows-signing,windows-packages clean deploy -Dbuild.projectProperties="%BUILD_PROPERTIES%" -Dbuild.number="%BUILD_NUMBER%" -Dfull.version="%FULL_VERSION%" -Dathene.serverId=athene -Dathene.channel="%ATHENE_CHANNEL%" -Dathene.api=https://athene.jadaptive.com -Dathene.repo=jadaptive -Dathene.windows.sign.type=safenet -Dathene.windows.sign.key="b69c9c2e8b5e40d3b5d0d3b97afb2baf" -Dathene.windows.sign.passphrase="%SIGNING_PIN%"'
                                     bat 'if not exist mcpb\\server mkdir mcpb\\server'
                                     bat 'copy /Y target\\maverick-ssh-mcp.exe mcpb\\server\\maverick-ssh-mcp.exe'
                                     stash name: 'maverick-ssh-mcp-native-windows-amd64', includes: 'mcpb/server/maverick-ssh-mcp.exe'
@@ -241,8 +241,8 @@ pipeline {
                     def pom = readMavenPom file: 'pom.xml'
                     def manifest = [
                         manifest_version: '0.3',
-                        name: pom.artifactId,
-                        display_name: pom.name,
+                        name: env.ATHENE_FILES_PACKAGE,
+                        display_name: env.ATHENE_CHANNEL == "production" ? pom.name : pom.name + " (Develop)",
                         version: env.FULL_VERSION,
                         description: pom.description,
                         author: [name: 'Jadaptive'],
@@ -300,7 +300,7 @@ pipeline {
 
                 withCredentials([usernamePassword(credentialsId: 'athene', usernameVariable: 'ATHENE_USERNAME', passwordVariable: 'ATHENE_PASSWORD')]) {
                     sh '''
-                    athene --api=https://athene.jadaptive.com files import jadaptive target/*.mcpb --os=ALL --architecture=ALL --package=maverick-ssh-mcp --version="${FULL_VERSION}" --extension=.mcpb
+                    athene --api=https://athene.jadaptive.com files import jadaptive target/*.mcpb --os=ALL --architecture=ALL --package="$ATHENE_FILES_PACKAGE" --version="${FULL_VERSION}" --extension=.mcpb
                     '''
                 }
 
@@ -336,6 +336,7 @@ pipeline {
                     )
                 ]) {
                     sh '''
+                    set +x
                     DOCKER_USERNAME=$(grep '^docker.username=' "$BUILD_PROPERTIES" | head -n1 | cut -d= -f2-)
                     DOCKER_PASSWORD=$(grep '^docker.password=' "$BUILD_PROPERTIES" | head -n1 | cut -d= -f2-)
 
@@ -344,10 +345,18 @@ pipeline {
                         exit 1
                     fi
 
-                    echo "$DOCKER_PASSWORD" | sudo docker login --username "$DOCKER_USERNAME" --password-stdin
-
-                    sudo docker buildx create --name maverick-ssh-mcp-multiarch --driver docker-container --use || sudo docker buildx use maverick-ssh-mcp-multiarch
-                    sudo docker buildx inspect --bootstrap
+                    DOCKER_PUBLISH_CONFIG=$(mktemp -d)
+                    BUILDER="maverick-ssh-mcp-${DOCKER_PUBLISH_CONFIG##*.}"
+                    cleanup() {
+                        sudo docker --config "$DOCKER_PUBLISH_CONFIG" buildx rm "$BUILDER" || true
+                        sudo rm -rf -- "$DOCKER_PUBLISH_CONFIG"
+                    }
+                    trap cleanup EXIT
+                    echo "$DOCKER_PASSWORD" | sudo docker --config "$DOCKER_PUBLISH_CONFIG" login --username "$DOCKER_USERNAME" --password-stdin
+                    unset DOCKER_PASSWORD
+                    set -x
+                    sudo docker --config "$DOCKER_PUBLISH_CONFIG" buildx create --name "$BUILDER" --driver docker-container
+                    sudo docker --config "$DOCKER_PUBLISH_CONFIG" buildx inspect "$BUILDER" --bootstrap
 
                     PUBLISH_BRANCH="${BRANCH_NAME:-${GIT_BRANCH:-}}"
                     PUBLISH_BRANCH="${PUBLISH_BRANCH#refs/heads/}"
@@ -361,15 +370,12 @@ pipeline {
                     esac
 
                     # shellcheck disable=SC2086
-                    sudo docker buildx build \
+                    sudo docker --config "$DOCKER_PUBLISH_CONFIG" buildx build --builder "$BUILDER" \
                         --platform linux/amd64,linux/arm64 \
                         $TAG_ARGS \
                         --push \
                         .
 
-                    sudo docker buildx rm maverick-ssh-mcp-multiarch || true
-
-                    sudo docker logout || true
                     '''
                 }
             }
@@ -378,6 +384,12 @@ pipeline {
 }
 
 String getFullVersion() {
+    String publishBranch = (env.BRANCH_NAME ?: env.GIT_BRANCH ?: '')
+        .replaceFirst('^refs/(heads|remotes)/', '').replaceFirst('^origin/', '')
+    boolean production = publishBranch in ['main', 'master'] ||
+        publishBranch.startsWith('release/') || publishBranch.startsWith('release-')
+    env.ATHENE_CHANNEL = production ? 'production' : 'develop'
+    env.ATHENE_FILES_PACKAGE = production ? 'maverick-ssh-mcp' : 'maverick-ssh-mcp-develop'
     def pom = readMavenPom file: 'pom.xml'
     def pomVersionArray = pom.version.split('\\.')
     def suffixArray = pomVersionArray[2].split('-')

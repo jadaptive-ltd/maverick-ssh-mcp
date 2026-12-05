@@ -89,3 +89,17 @@ The named volume persists SSH Team credentials across container runs. Omit it if
 - OAuth metadata, dynamic client registrations, authorization state and issued access tokens are available only for the runtime lifetime.
 - The OAuth form uses `MCP_TOKEN` as its password; direct static bearer-token clients remain supported.
 - Set `MCP_OAUTH_ISSUER` or `--oauth-issuer` when the externally visible origin differs from the bind address.
+
+## Jenkins publication channels
+
+Develop uploads native downloads and the MCP bundle to the Athene Files
+package `maverick-ssh-mcp-develop`. The Windows installer uses
+`maverick-ssh-mcp-develop-installer`. Use each package's `current` alias
+for the latest development download. DEB and RPM builds are available as
+downloads and stay out of the production package-manager repositories.
+
+Jenkins publishes from main, master, and release branches to the production
+Athene destinations. For a manual Maven production deployment, select those
+destinations with `-Dathene.channel=production`. Docker publishes a build
+version on every branch and uses the `develop` or `latest` moving tag on
+the corresponding publication branch.
