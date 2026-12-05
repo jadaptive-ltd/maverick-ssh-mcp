@@ -110,8 +110,17 @@ final class InteractiveHostKeys {
                 if (Files.isSymbolicLink(path) || !read().equals(expected)) {
                     throw new IOException("known_hosts changed during verification or is a symbolic link");
                 }
-                Path temporary = AccessStateFiles.createOwnerOnlyTempFile(directory, ".known-hosts-", ".tmp");
+                boolean posix = Files.getFileStore(directory)
+                        .supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class);
+                Path temporary = posix
+                        ? AccessStateFiles.createOwnerOnlyTempFile(directory, ".known-hosts-", ".tmp")
+                        : Files.createTempFile(directory, ".known-hosts-", ".tmp");
                 try {
+                    if (!posix) {
+                        // A normal Windows .ssh directory can inherit system and administrator ACLs.
+                        AccessStateFiles.restrictAclToOwner(temporary, false);
+                        AccessStateFiles.verifyOwnerOnly(temporary);
+                    }
                     Files.writeString(temporary, replacement);
                     Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } finally {

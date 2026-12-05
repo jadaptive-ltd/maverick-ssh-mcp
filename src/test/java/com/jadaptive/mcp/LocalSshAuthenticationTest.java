@@ -361,7 +361,8 @@ class LocalSshAuthenticationTest {
                     assertFalse(Files.exists(known));
                     assertTrue(broker.providerRequests().respond(request.id, challenge.challengeId(),
                             java.util.Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
-                    assertEquals("password", request.initial().get("authenticationMethod"));
+                    var requestPassword = request.initial();
+                    assertEquals("password", requestPassword.get("authenticationMethod"), requestPassword::toString);
                     assertTrue(Files.readString(known).contains(host + " " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey())));
                     assertTrue(request.answer(request.details().get("challenge").toString(), List.of("test-password")));
                     assertEquals("authenticated", request.initial().get("status"));
@@ -386,7 +387,8 @@ class LocalSshAuthenticationTest {
                     assertEquals(rotated.getPublicKey().getFingerprint(), changed.hostFingerprint());
                     assertTrue(changed.fields().getFirst().label().contains(key.getPublicKey().getFingerprint()));
                     assertTrue(approved.answer(changed.challengeId(), List.of("replace")));
-                    assertEquals("password", approved.initial().get("authenticationMethod"));
+                    var approvedPassword = approved.initial();
+                    assertEquals("password", approvedPassword.get("authenticationMethod"), approvedPassword::toString);
                     assertEquals("example.test " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + "\n"
                             + host + " " + SshKeyUtils.getOpenSSHFormattedKey(rotated.getPublicKey()) + "\n", Files.readString(known));
                 }
