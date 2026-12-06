@@ -894,21 +894,32 @@
                                 </goals>
                                 <configuration>
                                     <target>
+                                        <mkdir dir="${project.build.directory}/media" />
+                                        <delete dir="${project.build.directory}/macos-root" />
+                                        <mkdir dir="${project.build.directory}/macos-root/usr/local/bin" />
                                         <mkdir
-                                            dir="${project.build.directory}/media" />
-                                        <mkdir
-                                            dir="${project.build.directory}/macos-root/Contents/MacOS" />
+                                            dir="${project.build.directory}/macos-root/Applications/MaverickSSHMCP.app/Contents/MacOS" />
                                         <copy
                                             file="${project.build.directory}/maverick-ssh-mcp"
-                                            tofile="${project.build.directory}/macos-root/Contents/MacOS/maverick-ssh-mcp"
+                                            tofile="${project.build.directory}/macos-root/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-ssh-mcp"
                                             overwrite="true" />
                                         <copy file="${project.basedir}/src/main/launchers/maverick-auth"
-                                            todir="${project.build.directory}/macos-root/Contents/MacOS" overwrite="true" />
+                                            todir="${project.build.directory}/macos-root/Applications/MaverickSSHMCP.app/Contents/MacOS" overwrite="true" />
                                         <setpermissions mode="755">
                                             <file
-                                                file="${project.build.directory}/macos-root/Contents/MacOS/maverick-ssh-mcp" />
-                                            <file file="${project.build.directory}/macos-root/Contents/MacOS/maverick-auth" />
+                                                file="${project.build.directory}/macos-root/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-ssh-mcp" />
+                                            <file file="${project.build.directory}/macos-root/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth" />
                                         </setpermissions>
+                                        <exec executable="/bin/ln" failonerror="true">
+                                            <arg value="-s" />
+                                            <arg value="/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-ssh-mcp" />
+                                            <arg value="${project.build.directory}/macos-root/usr/local/bin/maverick-ssh-mcp" />
+                                        </exec>
+                                        <exec executable="/bin/ln" failonerror="true">
+                                            <arg value="-s" />
+                                            <arg value="/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth" />
+                                            <arg value="${project.build.directory}/macos-root/usr/local/bin/maverick-auth" />
+                                        </exec>
                                     </target>
                                 </configuration>
                             </execution>
@@ -935,7 +946,7 @@
                                         <argument>--version</argument>
                                         <argument>${product.version}-${build.number}</argument>
                                         <argument>--install-location</argument>
-                                        <argument>/Applications/MaverickSSHMCP.app/</argument>
+                                        <argument>/</argument>
                                         <argument>${project.build.directory}/media/maverick-ssh-mcp-${build.os}_${product.version}-${build.number}.pkg</argument>
                                     </arguments>
                                 </configuration>

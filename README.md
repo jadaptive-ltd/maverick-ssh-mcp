@@ -125,7 +125,7 @@ after configuring Jadaptive HSM.
 | Installation | Terminal command |
 | --- | --- |
 | Linux DEB or RPM | `maverick-auth` |
-| macOS PKG | `/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth` |
+| macOS PKG | `maverick-auth` via `/usr/local/bin`. Older packages provide `/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth`. |
 | Windows installer | `maverick-auth.cmd` in a new terminal |
 | Standalone executable | `maverick-ssh-mcp auth` |
 | Standalone Java | Launch the same application with `auth` as the first argument |
