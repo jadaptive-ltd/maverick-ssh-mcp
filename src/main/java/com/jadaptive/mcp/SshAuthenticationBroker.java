@@ -277,7 +277,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 String description = changed ? "Changed SSH host key" : "New SSH host key";
                 String oldKeys = previous.isEmpty() ? "" : ". Previously trusted: " + String.join(", ", previous);
                 String label = description + " (" + algorithm + "). Verify the fingerprint independently. Type "
-                        + (changed ? "replace to replace the saved key" : "trust to save the key") + oldKeys;
+                        + (changed ? "replace to replace the saved key" : "trust to save the key") + " or reject to stop" + oldKeys;
                 return (changed ? "replace" : "trust").equals(request(method, List.of(label)).getFirst());
             } finally {
                 synchronized (this) {
@@ -359,6 +359,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
         synchronized boolean answer(String challenge, List<String> values, boolean remember, boolean save) {
             if (!awaiting() || !this.challenge.equals(challenge) || values.size() != prompts.size()
                     || (save && (vault == null || pendingCredential == null))) return false;
+            var choices = hostKeyChoices(method);
+            if (!choices.isEmpty() && !choices.contains(values.getFirst())) return false;
             if ((remember || save) && pendingCredential != null) {
                 clearCandidate();
                 rememberCandidate = values.getFirst().toCharArray();
@@ -527,7 +529,15 @@ final class SshAuthenticationBroker implements AutoCloseable {
     }
 
     private static boolean isHostKeyMethod(String method) {
-        return "host-key-new".equals(method) || "host-key-changed".equals(method);
+        return !hostKeyChoices(method).isEmpty();
+    }
+
+    static List<String> hostKeyChoices(String method) {
+        return switch (method) {
+            case "host-key-new" -> List.of("trust", "reject");
+            case "host-key-changed" -> List.of("replace", "reject");
+            default -> List.of();
+        };
     }
 
     private static String safePrompt(String prompt) {

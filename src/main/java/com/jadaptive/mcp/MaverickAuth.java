@@ -115,7 +115,10 @@ public final class MaverickAuth {
             var answers = response.putObject("values");
             for (JsonNode field : request.path("fields")) {
                 if (!field.path("masked").asBoolean(true)) {
-                    String value = terminal.readLine("%s: ", field.path("label").asText());
+                    String label = field.path("label").asText();
+                    var choices = SshAuthenticationBroker.hostKeyChoices(request.path("authenticationMethod").asText());
+                    String value = choices.isEmpty() ? terminal.readLine("%s: ", label)
+                            : readChoice(terminal, label, choices, null);
                     if (value == null) {
                         call(selected.instance(), path + "/cancel", "{}");
                         throw new IOException();
@@ -134,15 +137,32 @@ public final class MaverickAuth {
             if (List.of("password", "passphrase").contains(request.path("authenticationMethod").asText())) {
                 boolean canSave = false;
                 for (JsonNode option : request.path("retentionOptions")) canSave |= "SAVED".equals(option.asText());
-                String retention = canSave ? "1 use once, 2 remember until MCP restart, 3 save securely"
-                        : "1 use once, 2 remember until MCP restart";
-                String choice = terminal.readLine("Retention [%s]: ", retention);
+                String label = canSave ? "Retention (1 use once, 2 remember until MCP restart, 3 save securely)"
+                        : "Retention (1 use once, 2 remember until MCP restart)";
+                String choice = readChoice(terminal, label, canSave ? List.of("1", "2", "3") : List.of("1", "2"), "1");
+                if (choice == null) {
+                    call(selected.instance(), path + "/cancel", "{}");
+                    throw new IOException();
+                }
                 response.put("retention", canSave && "3".equals(choice) ? "SAVED" :
                         "2".equals(choice) ? "SESSION" : "ONCE");
             }
             if (call(selected.instance(), path + "/respond", JSON.writeValueAsString(response)).statusCode() != 204) {
                 throw new IOException();
             }
+        }
+    }
+
+    private static String readChoice(java.io.Console terminal, String label, List<String> choices, String defaultChoice) {
+        String options = String.join("/", choices);
+        while (true) {
+            String value = terminal.readLine("%s [%s]%s: ", label, options,
+                    defaultChoice == null ? "" : " (default " + defaultChoice + ")");
+            if (value == null) return null;
+            value = value.strip().toLowerCase(java.util.Locale.ROOT);
+            if (value.isEmpty() && defaultChoice != null) return defaultChoice;
+            if (choices.contains(value)) return value;
+            terminal.writer().println("Enter one of " + options + ".");
         }
     }
 

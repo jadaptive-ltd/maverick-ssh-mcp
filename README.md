@@ -46,8 +46,9 @@ the server's host key in that environment by verifying its fingerprint through
 a trusted channel. When a key is new or changed, run the `maverick-auth`
 command shown by MCP. Compare the presented fingerprint with one obtained
 independently. Type `trust` for a new key or `replace` for a changed key.
-Maverick updates `known_hosts` before continuing SSH authentication. Any
-other response rejects the key. Revoked keys cannot be approved, and a
+Maverick updates `known_hosts` before continuing SSH authentication. Type
+`reject` to stop. The CLI prompts again if you enter an invalid choice.
+Revoked keys cannot be approved, and a
 read-only `known_hosts` must be updated separately.
 
 If the connection needs your password, a private key passphrase or a

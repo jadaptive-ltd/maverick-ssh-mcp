@@ -415,6 +415,9 @@ class LocalSshAuthenticationTest {
                     assertEquals(key.getPublicKey().getFingerprint(), challenge.hostFingerprint());
                     assertFalse(challenge.fields().getFirst().masked());
                     assertFalse(Files.exists(known));
+                    assertFalse(broker.providerRequests().respond(request.id, challenge.challengeId(),
+                            java.util.Map.of("field-0", "yes"), InteractionProvider.Retention.ONCE));
+                    assertTrue(request.awaiting());
                     assertTrue(broker.providerRequests().respond(request.id, challenge.challengeId(),
                             java.util.Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
                     var requestPassword = request.initial();
@@ -433,7 +436,10 @@ class LocalSshAuthenticationTest {
                     server.start();
                     var rejected = startHostKeyTestConnection(broker, teams, port);
                     assertEquals("host-key-changed", rejected.initial().get("authenticationMethod"));
-                    assertTrue(rejected.answer(rejected.details().get("challenge").toString(), List.of("trust")));
+                    String rejectionChallenge = rejected.details().get("challenge").toString();
+                    assertFalse(rejected.answer(rejectionChallenge, List.of("trust")));
+                    assertTrue(rejected.awaiting());
+                    assertTrue(rejected.answer(rejectionChallenge, List.of("reject")));
                     assertEquals("failed", rejected.initial().get("status"));
                     assertEquals(oldEntry, Files.readString(known));
 
