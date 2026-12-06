@@ -1,0 +1,81 @@
+package com.jadaptive.mcp;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
+
+final class FallbackInteractionProvider implements InteractionProvider {
+    private final InteractionProvider local;
+    private final InteractionProvider alternative;
+    private final BooleanSupplier available;
+    private final Map<String, Boolean> routes = new ConcurrentHashMap<>();
+    private Requests requests;
+
+    FallbackInteractionProvider(InteractionProvider local, InteractionProvider alternative, BooleanSupplier available) {
+        this.local = local;
+        this.alternative = java.util.Objects.requireNonNull(alternative);
+        this.available = available;
+    }
+
+    @Override
+    public String name() {
+        return "local-with-alternative";
+    }
+
+    private boolean remote(String id) {
+        return routes.computeIfAbsent(id, ignored -> available.getAsBoolean());
+    }
+
+    @Override
+    public AutoCloseable start(Requests requests) throws IOException {
+        this.requests = requests;
+        AutoCloseable terminal = local.start(filtered(false));
+        try {
+            AutoCloseable remote = alternative.start(filtered(true));
+            return () -> {
+                try { remote.close(); } finally { terminal.close(); }
+            };
+        } catch (IOException | RuntimeException failure) {
+            try { terminal.close(); } catch (Exception closing) { failure.addSuppressed(closing); }
+            throw failure;
+        }
+    }
+
+    private Requests filtered(boolean remote) {
+        return new Requests() {
+            public List<Challenge> pending() {
+                routes.keySet().removeIf(id -> requests.find(id).isEmpty());
+                return requests.pending().stream().filter(challenge -> remote(challenge.requestId()) == remote).toList();
+            }
+
+            public Optional<Challenge> find(String id) {
+                return requests.find(id).filter(challenge -> remote(id) == remote);
+            }
+
+            public boolean respond(String id, String challenge, Map<String, String> fields, Retention retention) {
+                return find(id).isPresent() && requests.respond(id, challenge, fields, retention);
+            }
+
+            public boolean cancel(String id) {
+                return find(id).isPresent() && requests.cancel(id);
+            }
+        };
+    }
+
+    private InteractionProvider selected(String id) {
+        return remote(id) ? alternative : local;
+    }
+
+    @Override
+    public String userInstruction(String id) {
+        return selected(id).userInstruction(id);
+    }
+
+    @Override
+    public Optional<String> userCommand(String id) {
+        return selected(id).userCommand(id);
+    }
+}

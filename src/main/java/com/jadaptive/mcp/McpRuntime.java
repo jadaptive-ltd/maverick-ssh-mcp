@@ -80,6 +80,12 @@ public final class McpRuntime implements AutoCloseable {
 
     /** Uses the supplied provider in preference to provider selection from the environment. */
     public synchronized void enableLocalAuthentication(Duration timeout, InteractionProvider provider) throws IOException {
+        enableLocalAuthentication(timeout, provider, null);
+    }
+
+    /** Route each request to an enabled alternative, retaining the bundled local interaction provider. */
+    public synchronized void enableLocalAuthentication(Duration timeout, InteractionProvider provider,
+            java.util.function.BooleanSupplier alternativeAvailable) throws IOException {
         ensureNotStarted();
         if (authentication != null) throw new IllegalStateException("Local authentication is already enabled");
         if (timeout.isZero() || timeout.isNegative()) throw new IllegalArgumentException("Invalid authentication timeout");
@@ -93,6 +99,9 @@ public final class McpRuntime implements AutoCloseable {
                         java.util.ServiceLoader.load(InteractionProvider.class).stream()
                                 .map(java.util.ServiceLoader.Provider::get).filter(candidate -> name.equals(candidate.name()))
                                 .findFirst().orElseThrow(() -> new IOException("Unknown authentication interaction provider"));
+            }
+            if (alternativeAvailable != null) {
+                provider = new FallbackInteractionProvider(LocalInteractionProvider.create(broker), provider, alternativeAvailable);
             }
             broker.setInteractionProvider(provider);
             authManagement = provider.start(broker.providerRequests());
