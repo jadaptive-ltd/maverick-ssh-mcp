@@ -9,7 +9,6 @@ import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.IVersionProvider;
 import picocli.CommandLine.Option;
-import uk.co.bithatch.artifactversion.ArtifactVersion;
 
 @Command(name = "maverick-mcp", mixinStandardHelpOptions = true, description = "Maverick Synergy MCP server", versionProvider = MaverickMcpApplication.Version.class, subcommands = LocalAccessCommand.class)
 public class MaverickMcpApplication implements Callable<Integer> {
@@ -76,7 +75,7 @@ public class MaverickMcpApplication implements Callable<Integer> {
     public final static class Version implements IVersionProvider {
     	@Override
     	public String[] getVersion() throws Exception {
-    		return new String[] {  ArtifactVersion.getVersion("com.jadaptive", "maverick-ssh-mcp") };
+            return new String[] {  BuildVersion.current() };
     	}	
     }
 

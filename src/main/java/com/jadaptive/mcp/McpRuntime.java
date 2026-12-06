@@ -33,7 +33,6 @@ import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
-import uk.co.bithatch.artifactversion.ArtifactVersion;
 
 public final class McpRuntime implements AutoCloseable {
 
@@ -388,7 +387,7 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private static String currentVersion() {
-        return ArtifactVersion.getVersion("com.jadaptive", "maverick-ssh-mcp");
+        return BuildVersion.current();
     }
 
     private static Path defaultOAuthStateDirectory() {
