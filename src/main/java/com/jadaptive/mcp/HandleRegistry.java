@@ -126,6 +126,44 @@ public final class HandleRegistry implements Closeable {
         return child;
     }
 
+    private final java.util.Set<String> elevationPending = ConcurrentHashMap.newKeySet();
+
+    String terminalHandle(Map<String, Object> args) {
+        String expect = handleArg(args, "expectShellHandle");
+        return expect == null ? handleArg(args, "shellHandle") : expectShellOwners.get(expect);
+    }
+
+    private final Object[] terminalLocks = java.util.stream.IntStream.range(0, 64)
+            .mapToObj(index -> new Object()).toArray();
+
+    <T> T useTerminal(Map<String, Object> args, java.util.function.Supplier<T> action,
+            java.util.function.Supplier<T> unavailable) {
+        String terminal = terminalHandle(args);
+        String expect = handleArg(args, "expectShellHandle");
+        if (terminal == null) return action.get();
+        synchronized (terminalLocks[Math.floorMod(terminal.hashCode(), terminalLocks.length)]) {
+            if (elevationPending.contains(terminal)) return unavailable.get();
+            var nested = expectShellParents.keySet().stream()
+                    .filter(child -> terminal.equals(expectShellOwners.get(child))).toList();
+            if (!nested.isEmpty() && (expect == null || !nested.contains(expect)
+                    || expectShellParents.containsValue(expect))) return unavailable.get();
+            return action.get();
+        }
+    }
+
+    Runnable reserveElevation(String terminal) {
+        if (!elevationPending.add(terminal)) throw new IllegalStateException("Terminal is busy");
+        return () -> elevationPending.remove(terminal);
+    }
+
+    boolean nestedExpectShell(String handle) {
+        return expectShellParents.containsKey(handle);
+    }
+
+    boolean forgetNestedExpectShell(String handle) {
+        return closeExpectShellOnly(handle);
+    }
+
     String registerSftp(SftpClient client) {
         return put(sftpClients, client, "sftp");
     }

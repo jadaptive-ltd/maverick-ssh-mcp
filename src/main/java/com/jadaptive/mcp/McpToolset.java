@@ -135,6 +135,21 @@ final class McpToolset {
                             request.arguments()));
         }
 
+        if (authentication != null) {
+            spec.toolCall(tool("expect_sudo", "Run a command with sudo on an open expect shell. If required, complete password entry through the configured interaction provider.",
+                    """
+                    {"type":"object","required":["expectShellHandle","cmd"],"additionalProperties":false,"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"targetUser":{"type":"string","default":"root"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                            args -> expectShellSudo(args, registry, authentication, exchange.sessionId())));
+            spec.toolCall(tool("expect_su", "Open a nested expect shell as another user in the existing terminal. Complete any password prompt through the configured interaction provider.",
+                    """
+                    {"type":"object","required":["expectShellHandle","targetUser"],"additionalProperties":false,"properties":{"expectShellHandle":{"type":"string"},"targetUser":{"type":"string"}}}
+                    """),
+                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
+                            args -> expectShellSu(args, registry, authentication, exchange.sessionId())));
+        }
+
         spec.toolCall(tool("ssh_status", "Get status for one SSH handle.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sshHandle\"],\"properties\":{\"sshHandle\":{\"type\":\"string\"}}" +
@@ -249,7 +264,10 @@ final class McpToolset {
                 {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                        args -> closeResult("expectshell", registry.closeExpectShell(stringArg(args, "expectShellHandle", true)))));
+                        args -> registry.nestedExpectShell(stringArg(args, "expectShellHandle", true))
+                                ? expectShellExit(args, registry)
+                                : closeResult("expectshell", registry.closeExpectShell(
+                                        stringArg(args, "expectShellHandle", true)))));
 
         spec.toolCall(tool("expect_get_character_encoding", "Get the configured character encoding for an expect shell.",
                 """
@@ -1262,60 +1280,104 @@ final class McpToolset {
         return ok(Map.of("expectShellHandle", expectShellHandle, "inStartup", expectShell.get().inStartup()));
     }
 
-    private static McpSchema.CallToolResult expectShellSu(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        String password = stringArg(args, "password", false);
-        String passwordPrompt = stringArg(args, "passwordPrompt", false);
+    private static McpSchema.CallToolResult expectShellSu(Map<String, Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, String owner) {
+        return startElevation(args, registry, broker, owner, true);
+    }
 
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown or closed expectShellHandle: " + expectShellHandle);
+    private static McpSchema.CallToolResult expectShellSudo(Map<String, Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, String owner) {
+        return startElevation(args, registry, broker, owner, false);
+    }
+
+    private static McpSchema.CallToolResult startElevation(Map<String, Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, String owner, boolean nested) {
+        if (!(nested ? Set.of("expectShellHandle", "targetUser") : Set.of("expectShellHandle", "targetUser", "cmd"))
+                .containsAll(args.keySet())) return error("Unsupported elevation argument.");
+        String handle = stringArg(args, "expectShellHandle", true);
+        String target = defaultString(stringArg(args, "targetUser", nested), "root");
+        String command = nested ? "" : stringArg(args, "cmd", true);
+        if (!target.matches("[a-zA-Z_][a-zA-Z0-9_.-]{0,63}") || (!nested && (command.isBlank()
+                || command.length() > 4096 || command.chars().anyMatch(Character::isISOControl)))) {
+            return error("Invalid command or target user.");
         }
-
+        var shell = registry.expectShell(handle).orElse(null);
+        var context = registry.executionContext(args).orElse(null);
+        String terminal = registry.terminalHandle(args);
+        if (shell == null || terminal == null || context == null
+                || context.sshHandle() == null || context.identity() == null) {
+            return error("A verified SSH expect shell is required.");
+        }
+        var ssh = registry.ssh(context.sshHandle()).orElse(null);
+        if (ssh == null) return error("A verified SSH expect shell is required.");
         try {
-            ExpectShell child = password == null
-                    ? expectShell.get().su(cmd)
-                    : (passwordPrompt == null ? expectShell.get().su(cmd, password) : expectShell.get().su(cmd, password, passwordPrompt));
-            String childHandle = registry.registerChildExpectShell(child, expectShellHandle, cmd);
-            return ok(Map.of(
-                    "expectShellHandle", expectShellHandle,
-                    "childExpectShellHandle", childHandle,
-                    "osType", child.getOsType(),
-                    "osDescription", child.getOsDescription()));
-        }
-        catch (Exception e) {
-            return error("expect_su failed: " + e.getMessage());
+            String fingerprint = ssh.getConnection().getHostKey().getFingerprint();
+            Runnable release = registry.reserveElevation(terminal);
+            var closeOnAbort = new java.util.concurrent.atomic.AtomicBoolean(true);
+            SshAuthenticationBroker.Request request;
+            try {
+                request = broker.startShellWithResult(owner, ssh.getHost(), ssh.getPort(), context.identity(),
+                        fingerprint, () -> {
+                            try { if (closeOnAbort.get()) registry.closeShell(terminal); }
+                            finally { release.run(); }
+                        }, interaction -> {
+                            String method = nested ? "su" : "sudo";
+                            var password = new java.util.concurrent.atomic.AtomicReference<String>();
+                            ExpectShell.PasswordPromptDisplay prompt = ignored -> {
+                                try {
+                                    String description = "Password for " + method + " as " + target;
+                                    if (!nested) description += ". Command: " + command;
+                                    String answer = interaction.request(method, List.of(description)).getFirst();
+                                    if (answer.isEmpty() || answer.chars().anyMatch(Character::isISOControl)) {
+                                        throw new IllegalArgumentException("Invalid elevation response");
+                                    }
+                                    password.set(answer);
+                                    return answer;
+                                } catch (Exception failure) {
+                                    throw new IllegalStateException("Elevation response unavailable");
+                                }
+                            };
+                            var matcher = new com.sshtools.client.shell.ShellDefaultMatcher();
+                            if (nested) {
+                                var child = shell.su("su - " + target, prompt, matcher);
+                                return ignored -> registry.inSession(owner, () -> {
+                                    String childHandle = registry.registerChildExpectShell(child, handle, "su " + target);
+                                    release.run();
+                                    return Map.of("expectShellHandle", handle, "childExpectShellHandle", childHandle,
+                                            "targetUser", target);
+                                });
+                            }
+                            String marker = "maverick-sudo-" + java.util.UUID.randomUUID() + ":";
+                            // Keep the marker out of the echoed command and run sudo in the existing terminal.
+                            String quotedPrompt = shellQuote(marker.substring(0, 14)) + shellQuote(marker.substring(14));
+                            var process = shell.sudo("sudo -p " + quotedPrompt + " -u " + target
+                                    + " -- sh -c " + shellQuote(command), prompt, marker, matcher);
+                            process.waitFor();
+                            var result = shellProcessPayload(handle, process);
+                            String output = result.get("output").toString().replace(marker, "");
+                            String used = password.getAndSet(null);
+                            if (used != null) output = output.replace(used, "[redacted]");
+                            result.put("output", output);
+                            closeOnAbort.set(false);
+                            release.run();
+                            return ignored -> result;
+                        });
+            } catch (RuntimeException failure) {
+                release.run();
+                throw failure;
+            }
+            var initial = request.initial();
+            return ok("authenticated".equals(initial.get("status")) ? request.complete(registry) : initial);
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return error("Elevation request interrupted.");
+        } catch (Exception failure) {
+            return error("Could not start elevation on this expect shell.");
         }
     }
 
-    private static McpSchema.CallToolResult expectShellSudo(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        String password = stringArg(args, "password", false);
-        String promptExpression = stringArg(args, "promptExpression", false);
-        boolean waitFor = boolArg(args, "waitFor", true);
-        if (!waitFor) {
-            return error("expect_sudo requires waitFor=true so the shell is left ready for the next command.");
-        }
-
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown or closed expectShellHandle: " + expectShellHandle);
-        }
-
-        try {
-            ShellProcess process = password == null
-                    ? expectShell.get().sudo(cmd)
-                    : (promptExpression == null ? expectShell.get().sudo(cmd, password) : expectShell.get().sudo(cmd, password, promptExpression));
-            if (waitFor) {
-                process.waitFor();
-            }
-            return ok(shellProcessPayload(expectShellHandle, process));
-        }
-        catch (Exception e) {
-            return error("expect_sudo failed: " + e.getMessage());
-        }
+    private static String shellQuote(String value) {
+        return "'" + value.replace("'", "'\\''") + "'";
     }
 
     private static McpSchema.CallToolResult expectShellIsClosed(Map<String, Object> args, HandleRegistry registry) {
@@ -1336,7 +1398,8 @@ final class McpToolset {
 
         try {
             expectShell.get().exit();
-            registry.closeExpectShell(expectShellHandle);
+            if (registry.nestedExpectShell(expectShellHandle)) registry.forgetNestedExpectShell(expectShellHandle);
+            else registry.closeExpectShell(expectShellHandle);
             return ok(Map.of("expectShellHandle", expectShellHandle, "closed", true));
         }
         catch (Exception e) {
@@ -2007,7 +2070,10 @@ final class McpToolset {
             java.time.Instant startedAt = java.time.Instant.now();
             McpSchema.CallToolResult result = null;
             try {
-                result = registry.inSession(owner, () -> executor.execute(args));
+                result = registry.terminalHandle(args) == null
+                        ? registry.inSession(owner, () -> executor.execute(args))
+                        : registry.useTerminal(args, () -> registry.inSession(owner, () -> executor.execute(args)),
+                                () -> error("The terminal is busy or a nested shell is active."));
                 return result;
             }
             finally {

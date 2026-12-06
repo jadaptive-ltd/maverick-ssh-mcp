@@ -124,6 +124,62 @@ class LocalSshAuthenticationTest {
     }
 
     @Test
+    @Timeout(10)
+    void sudoReturnsAnOwnedCommandResultWithOrWithoutAOneTimePrompt() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(8));
+                var handles = new HandleRegistry()) {
+            var noPrompt = broker.startShell("origin", "test.invalid", 22, "operator", "fingerprint",
+                    () -> fail("Completed sudo was closed"), interaction -> java.util.Map.of("exitCode", 0));
+            assertEquals("authenticated", noPrompt.initial().get("status"));
+            assertEquals(0, noPrompt.complete(handles).get("exitCode"));
+
+            var prompted = broker.startShell("origin", "test.invalid", 22, "operator", "fingerprint",
+                    () -> fail("Completed sudo was closed"), interaction -> {
+                        if (!interaction.request("sudo", List.of("Password for sudo as root")).equals(List.of("test-value"))) {
+                            throw new IllegalStateException("Wrong test response");
+                        }
+                        return java.util.Map.of("exitCode", 7, "succeeded", false);
+                    });
+            assertEquals("authentication_required", prompted.initial().get("status"));
+            assertNull(broker.get(prompted.id, "other"));
+            assertEquals(List.of(InteractionProvider.Retention.ONCE), prompted.interactiveChallenge().retentionOptions());
+            String challenge = prompted.interactiveChallenge().challengeId();
+            assertTrue(prompted.answerFields(challenge, java.util.Map.of("field-0", "test-value"),
+                    InteractionProvider.Retention.ONCE));
+            assertEquals("authenticated", prompted.initial().get("status"));
+            assertEquals(7, prompted.complete(handles).get("exitCode"));
+            assertFalse(prompted.complete(handles).toString().contains("test-value"));
+        }
+    }
+
+    @Test
+    @Timeout(8)
+    void suShellIsHandedOffOnceAndAnUnclaimedShellIsClosed() throws Exception {
+        var handedOff = new java.util.concurrent.atomic.AtomicInteger();
+        var closed = new java.util.concurrent.CountDownLatch(1);
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(2));
+                var handles = new HandleRegistry()) {
+            var accepted = broker.startShellWithResult("owner", "test.invalid", 22, "operator", "fingerprint",
+                    () -> fail("Handed-off shell must stay open"), interaction -> registry -> {
+                        handedOff.incrementAndGet();
+                        return java.util.Map.of("childExpectShellHandle", "child");
+                    });
+            assertEquals("authenticated", accepted.initial().get("status"));
+            assertEquals(0, handedOff.get());
+            assertEquals("child", accepted.complete(handles).get("childExpectShellHandle"));
+            assertEquals("child", accepted.complete(handles).get("childExpectShellHandle"));
+            assertEquals(1, handedOff.get());
+
+            var unclaimed = broker.startShellWithResult("owner", "test.invalid", 22, "operator", "fingerprint",
+                    closed::countDown, interaction -> registry -> java.util.Map.of("childExpectShellHandle", "unused"));
+            assertEquals("authenticated", unclaimed.initial().get("status"));
+            assertTrue(closed.await(4, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("expired", unclaimed.publicStatus().get("status"));
+            assertFalse(unclaimed.complete(handles).containsKey("childExpectShellHandle"));
+        }
+    }
+
+    @Test
     @Timeout(25)
     void encryptedIdentityIsUnlockedInTheBrokerAndCanBeForgotten() throws Exception {
         String originalHome = System.getProperty("user.home");

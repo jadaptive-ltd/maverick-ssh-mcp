@@ -55,6 +55,35 @@ class HandleRegistryExpectShellTest {
         assertFalse(replacement.isClosed());
     }
 
+    @Test
+    void onlyActiveShellCanUseTheTerminalUntilEachNestedShellExits() throws Exception {
+        try (var registry = new HandleRegistry()) {
+            String terminal = "terminal-test";
+            String parent = registry.registerExpectShell(testExpectShell(), terminal);
+            String alias = registry.registerExpectShell(testExpectShell(), terminal);
+            var parentArgs = Map.<String, Object>of("expectShellHandle", parent);
+            var aliasArgs = Map.<String, Object>of("expectShellHandle", alias);
+            var rawArgs = Map.<String, Object>of("shellHandle", terminal);
+            Runnable release = registry.reserveElevation(terminal);
+            assertFalse(registry.useTerminal(parentArgs, () -> true, () -> false));
+            assertFalse(registry.useTerminal(rawArgs, () -> true, () -> false));
+            String child = registry.registerChildExpectShell(testExpectShell(), parent, "su release");
+            release.run();
+            var childArgs = Map.<String, Object>of("expectShellHandle", child);
+            assertFalse(registry.useTerminal(parentArgs, () -> true, () -> false));
+            assertFalse(registry.useTerminal(aliasArgs, () -> true, () -> false));
+            assertFalse(registry.useTerminal(rawArgs, () -> true, () -> false));
+            assertTrue(registry.useTerminal(childArgs, () -> true, () -> false));
+            String grandchild = registry.registerChildExpectShell(testExpectShell(), child, "su root");
+            assertFalse(registry.useTerminal(childArgs, () -> true, () -> false));
+            assertTrue(registry.forgetNestedExpectShell(grandchild));
+            assertTrue(registry.useTerminal(childArgs, () -> true, () -> false));
+            assertTrue(registry.forgetNestedExpectShell(child));
+            assertTrue(registry.useTerminal(parentArgs, () -> true, () -> false));
+            assertFalse(registry.expectShell(parent).orElseThrow().isClosed());
+        }
+    }
+
     private static ExpectShell testExpectShell() throws Exception {
         return ExpectShell.ExpectShellBuilder.create()
                 .withInput(new ByteArrayInputStream(new byte[0]))
