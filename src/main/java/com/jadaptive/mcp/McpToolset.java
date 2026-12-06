@@ -51,7 +51,6 @@ import com.sshtools.client.sftp.SftpClient;
 import com.sshtools.client.sftp.SftpFile;
 import com.sshtools.client.sftp.SftpHandle;
 import com.sshtools.client.shell.ExpectShell;
-import com.sshtools.client.shell.ShellProcess;
 import com.sshtools.client.shell.ShellTimeoutException;
 import com.sshtools.common.forwarding.ForwardingHandle;
 import com.sshtools.common.forwarding.ForwardingPolicy.ForwardingPolicyBuilder;
@@ -118,8 +117,8 @@ final class McpToolset {
         }
 
         spec.toolCall(tool("ssh_connect", sshConnectionGate == null
-                ? "Open an SSH connection and return a handle."
-                : "Open an SSH connection using an allowed server alias and username, and return a handle.",
+                ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open."
+                : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open.",
                 """
                 {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
@@ -133,21 +132,6 @@ final class McpToolset {
                     """),
                     (exchange, request) -> authenticationResult(authentication, registry, exchange.sessionId(), operation,
                             request.arguments()));
-        }
-
-        if (authentication != null) {
-            spec.toolCall(tool("expect_sudo", "Run a command with sudo on an open expect shell. If required, complete password entry through the configured interaction provider.",
-                    """
-                    {"type":"object","required":["expectShellHandle","cmd"],"additionalProperties":false,"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"targetUser":{"type":"string","default":"root"}}}
-                    """),
-                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                            args -> expectShellSudo(args, registry, authentication, exchange.sessionId())));
-            spec.toolCall(tool("expect_su", "Open a nested expect shell as another user in the existing terminal. Complete any password prompt through the configured interaction provider.",
-                    """
-                    {"type":"object","required":["expectShellHandle","targetUser"],"additionalProperties":false,"properties":{"expectShellHandle":{"type":"string"},"targetUser":{"type":"string"}}}
-                    """),
-                    (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                            args -> expectShellSu(args, registry, authentication, exchange.sessionId())));
         }
 
         spec.toolCall(tool("ssh_status", "Get status for one SSH handle.",
@@ -228,132 +212,73 @@ final class McpToolset {
                             args -> closeResult("socketlistener", registry.closeSocketListener(stringArg(args, "socketListenerHandle", true)))));
         }
 
-        spec.toolCall(tool("shell_open", "Open an interactive shell or legacy exec channel on an SSH connection. Use ssh_exec for a single stateless command.",
+        spec.toolCall(tool("shell_open", "Open an SSH terminal. Pass the returned shellHandle to shell_exec, shell_execute_and_output or shell_open_child.",
                 """
-                {"type":"object","required":["sshHandle"],"properties":{"sshHandle":{"type":"string"},"pty":{"type":"boolean","default":true},"term":{"type":"string","default":"xterm"},"cols":{"type":"integer","default":120},"rows":{"type":"integer","default":40},"command":{"type":"string"},"timeoutMs":{"type":"integer","default":30000}}}
+                {"type":"object","required":["sshHandle"],"additionalProperties":false,"properties":{"sshHandle":{"type":"string"},"term":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"timeoutMs":{"type":"integer"},"passwordPrompt":{"type":"string"},"encoding":{"type":"string"},"os":{"type":"string"},"detectSettings":{"type":"boolean"},"startupTimeoutSeconds":{"type":"integer"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> openManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_write", "Write data to an open shell handle.",
+        spec.toolCall(tool("shell_status", "Inspect a shellHandle, including its running processHandle or active child shellHandle.",
                 """
-                {"type":"object","required":["shellHandle","data"],"properties":{"shellHandle":{"type":"string"},"data":{"type":"string"},"appendNewline":{"type":"boolean","default":true}}}
+                {"type":"object","required":["shellHandle"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellWrite(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> managedShellStatus(args, registry)));
 
-        spec.toolCall(tool("shell_read", "Read available stdout/stderr bytes from a shell handle.",
+        spec.toolCall(tool("shell_close", "Close a shellHandle. Closing a nested shell returns the parentShellHandle to use next.",
                 """
-                {"type":"object","required":["shellHandle"],"properties":{"shellHandle":{"type":"string"},"maxBytes":{"type":"integer","default":8192},"base64":{"type":"boolean","default":false}}}
+                {"type":"object","required":["shellHandle"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellRead(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_close", "Close a shell handle.",
-                "{" +
-                        "\"type\":\"object\",\"required\":[\"shellHandle\"],\"properties\":{\"shellHandle\":{\"type\":\"string\"}}" +
-                        "}"),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                        args -> closeResult("shell", registry.closeShell(stringArg(args, "shellHandle", true)))));
-
-        spec.toolCall(tool("expect_open", "Create an ExpectShell from an existing shell handle and return an expectShellHandle.",
+        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use shell_process_read to read output and shell_process_write to answer ordinary prompts.",
                 """
-                {"type":"object","required":["shellHandle"],"properties":{"shellHandle":{"type":"string"},"os":{"type":"string"},"startupTimeoutSeconds":{"type":"integer","default":30},"detectSettings":{"type":"boolean","default":true},"encoding":{"type":"string"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellOpen(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec")));
 
-        spec.toolCall(tool("expect_close", "Close an expectShellHandle.",
+        spec.toolCall(tool("shell_execute_and_output", "Run a command that needs no further input. Returns output and exit code, or a processHandle if it is still running at the timeout.",
                 """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                        args -> registry.nestedExpectShell(stringArg(args, "expectShellHandle", true))
-                                ? expectShellExit(args, registry)
-                                : closeResult("expectshell", registry.closeExpectShell(
-                                        stringArg(args, "expectShellHandle", true)))));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_execute_and_output")));
 
-        spec.toolCall(tool("expect_get_character_encoding", "Get the configured character encoding for an expect shell.",
+        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider.",
                 """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"passwordPrompt":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetCharacterEncoding(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec_with_password_prompt")));
 
-        spec.toolCall(tool("expect_set_character_encoding", "Set the character encoding for an expect shell.",
+        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle.",
                 """
-                {"type":"object","required":["expectShellHandle","characterEncoding"],"properties":{"expectShellHandle":{"type":"string"},"characterEncoding":{"type":"string"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"passwordPrompt":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellSetCharacterEncoding(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_open_child")));
 
-        spec.toolCall(tool("expect_set_shell_init_timeout", "Set the global ExpectShell shell-init timeout (legacy static setting).",
+        spec.toolCall(tool("shell_process_read", "Read the next available output from a processHandle. Continue until outputDrained is true.",
                 """
-                {"type":"object","required":["timeoutMs"],"properties":{"timeoutMs":{"type":"integer"}}}
+                {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"maxChars":{"type":"integer","minimum":2,"maximum":65536},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, McpToolset::expectShellSetShellInitTimeout));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("expect_in_startup", "Check whether the expect shell is still in startup detection mode.",
+        spec.toolCall(tool("shell_process_write", "Send text to a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
                 """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
+                {"type":"object","required":["processHandle","data"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"data":{"type":"string"},"appendNewline":{"type":"boolean","default":true},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellInStartup(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_write")));
 
-        spec.toolCall(tool("expect_is_closed", "Check whether an expect shell has been closed.",
+        spec.toolCall(tool("shell_process_status", "Inspect a processHandle without consuming output. Reports whether it is running, awaiting authentication, or exited.",
                 """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
+                {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellIsClosed(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_status")));
 
-        spec.toolCall(tool("expect_exit", "Exit the current shell and close the expect shell handle.",
+        spec.toolCall(tool("shell_process_cancel", "Interrupt a processHandle. If the shell does not recover, the terminal closes. The result indicates whether to use shell_open again.",
                 """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
+                {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExit(args, registry)));
+                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_cancel")));
 
-        spec.toolCall(tool("expect_get_newline", "Get the newline sequence used by the remote shell OS profile.",
-                """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetNewline(args, registry)));
-
-        spec.toolCall(tool("expect_execute_with_output", "Execute a command and return command output.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteWithOutput(args, registry)));
-
-        spec.toolCall(tool("expect_execute_with_exit_code", "Execute a command and return its exit code.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteWithExitCode(args, registry)));
-
-        spec.toolCall(tool("expect_execute", "Execute a command without returning output.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecute(args, registry)));
-
-        spec.toolCall(tool("expect_execute_command", "Execute a command with advanced options and return process status.",
-                """
-                {"type":"object","required":["expectShellHandle","cmd"],"properties":{"expectShellHandle":{"type":"string"},"cmd":{"type":"string"},"matchPromptMarker":{"type":"boolean","default":false},"consume":{"type":"boolean","default":true},"charset":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellExecuteCommand(args, registry)));
-
-        spec.toolCall(tool("expect_get_num_commands_executed", "Get the number of commands executed through this expect shell.",
-                """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetNumCommandsExecuted(args, registry)));
-
-        spec.toolCall(tool("expect_get_os_type", "Get the legacy OS type code detected by expect shell.",
-                """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetOsType(args, registry)));
-
-        spec.toolCall(tool("expect_get_os_description", "Get the detected OS description for this expect shell.",
-                """
-                {"type":"object","required":["expectShellHandle"],"properties":{"expectShellHandle":{"type":"string"}}}
-                """),
-                (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> expectShellGetOsDescription(args, registry)));
-
-        spec.toolCall(tool("sftp_open", "Open an SFTP client from an SSH handle.",
+        spec.toolCall(tool("sftp_open", "Open an SFTP session using an sshHandle. Pass the returned sftpHandle to SFTP tools.",
                 """
                 {"type":"object","required":["sshHandle"],"properties":{"sshHandle":{"type":"string"},"remotePath":{"type":"string","default":"/"}}}
                 """),
@@ -1119,64 +1044,6 @@ final class McpToolset {
         return Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
-    private static McpSchema.CallToolResult shellWrite(Map<String, Object> args, HandleRegistry registry) {
-        String shellHandle = stringArg(args, "shellHandle", true);
-        String data = stringArg(args, "data", true);
-        boolean appendNewline = boolArg(args, "appendNewline", true);
-
-        Optional<SessionChannelNG> shell = registry.shell(shellHandle);
-        if (shell.isEmpty()) {
-            return error("Unknown shellHandle: " + shellHandle);
-        }
-
-        try {
-            byte[] bytes = appendNewline ? (data + "\n").getBytes(StandardCharsets.UTF_8) : data.getBytes(StandardCharsets.UTF_8);
-            shell.get().getOutputStream().write(bytes);
-            shell.get().getOutputStream().flush();
-            return ok(Map.of("shellHandle", shellHandle, "bytesWritten", bytes.length));
-        }
-        catch (IOException e) {
-            return error("shell_write failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult shellRead(Map<String, Object> args, HandleRegistry registry) {
-        String shellHandle = stringArg(args, "shellHandle", true);
-        int maxBytes = intArg(args, "maxBytes", 8192);
-        boolean base64 = boolArg(args, "base64", false);
-
-        Optional<SessionChannelNG> shell = registry.shell(shellHandle);
-        if (shell.isEmpty()) {
-            return error("Unknown shellHandle: " + shellHandle);
-        }
-
-        try {
-            byte[] stdout = readAvailable(shell.get().getInputStream(), maxBytes);
-            byte[] stderr = readAvailable(shell.get().getStderrStream(), maxBytes);
-
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("shellHandle", shellHandle);
-            payload.put("stdoutBytes", stdout.length);
-            payload.put("stderrBytes", stderr.length);
-
-            if (base64) {
-                payload.put("stdout", Base64.getEncoder().encodeToString(stdout));
-                payload.put("stderr", Base64.getEncoder().encodeToString(stderr));
-                payload.put("encoding", "base64");
-            }
-            else {
-                payload.put("stdout", new String(stdout, StandardCharsets.UTF_8));
-                payload.put("stderr", new String(stderr, StandardCharsets.UTF_8));
-                payload.put("encoding", "utf-8");
-            }
-
-            return ok(payload);
-        }
-        catch (IOException e) {
-            return error("shell_read failed: " + e.getMessage());
-        }
-    }
-
     private static McpSchema.CallToolResult expectShellOpen(Map<String, Object> args, HandleRegistry registry) {
         String shellHandle = stringArg(args, "shellHandle", true);
         Optional<SessionChannelNG> shell = registry.shell(shellHandle);
@@ -1233,294 +1100,198 @@ final class McpToolset {
         }
     }
 
-    private static McpSchema.CallToolResult expectShellGetCharacterEncoding(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
+    private static McpSchema.CallToolResult openManagedShell(Map<String, Object> args, HandleRegistry registry) {
+        if (args.containsKey("command") || Boolean.FALSE.equals(args.get("pty"))) {
+            return error("shell_open opens a terminal. Use ssh_exec for a command without a terminal.");
         }
-        return ok(Map.of(
-                "expectShellHandle", expectShellHandle,
-                "characterEncoding", expectShell.get().getCharacterEncoding()));
+        var raw = shellOpen(args, registry);
+        if (Boolean.TRUE.equals(raw.isError())) return raw;
+        if (!(raw.structuredContent() instanceof Map<?, ?> info) || !(info.get("shellHandle") instanceof String terminal)) {
+            return error("Could not open the SSH terminal.");
+        }
+        var settings = new LinkedHashMap<>(args);
+        settings.put("shellHandle", terminal);
+        var opened = expectShellOpen(settings, registry);
+        if (Boolean.TRUE.equals(opened.isError()) || !(opened.structuredContent() instanceof Map<?, ?> attached)
+                || !(attached.get("expectShellHandle") instanceof String handle)) {
+            registry.closeShell(terminal);
+            return error("Could not initialize the SSH shell.");
+        }
+        return ok(Map.of("shellHandle", handle, "sshHandle", info.get("sshHandle")));
     }
 
-    private static McpSchema.CallToolResult expectShellSetCharacterEncoding(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String characterEncoding = stringArg(args, "characterEncoding", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        try {
-            expectShell.get().setCharacterEncoding(characterEncoding);
-            return ok(Map.of(
-                    "expectShellHandle", expectShellHandle,
-                    "characterEncoding", expectShell.get().getCharacterEncoding()));
-        }
-        catch (Exception e) {
-            return error("expect_set_character_encoding failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellSetShellInitTimeout(Map<String, Object> args) {
-        int timeoutMs = intArg(args, "timeoutMs", -1);
-        if (timeoutMs < 0) {
-            return error("expect_set_shell_init_timeout requires timeoutMs >= 0");
-        }
-        return error("The legacy process-global ExpectShell init timeout is disabled. "
-                + "Use startupTimeoutSeconds on expect_open for each shell.");
-    }
-
-    private static McpSchema.CallToolResult expectShellInStartup(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "inStartup", expectShell.get().inStartup()));
-    }
-
-    private static McpSchema.CallToolResult expectShellSu(Map<String, Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner) {
-        return startElevation(args, registry, broker, owner, true);
-    }
-
-    private static McpSchema.CallToolResult expectShellSudo(Map<String, Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner) {
-        return startElevation(args, registry, broker, owner, false);
-    }
-
-    private static McpSchema.CallToolResult startElevation(Map<String, Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner, boolean nested) {
-        if (!(nested ? Set.of("expectShellHandle", "targetUser") : Set.of("expectShellHandle", "targetUser", "cmd"))
-                .containsAll(args.keySet())) return error("Unsupported elevation argument.");
-        String handle = stringArg(args, "expectShellHandle", true);
-        String target = defaultString(stringArg(args, "targetUser", nested), "root");
-        String command = nested ? "" : stringArg(args, "cmd", true);
-        if (!target.matches("[a-zA-Z_][a-zA-Z0-9_.-]{0,63}") || (!nested && (command.isBlank()
-                || command.length() > 4096 || command.chars().anyMatch(Character::isISOControl)))) {
-            return error("Invalid command or target user.");
-        }
-        var shell = registry.expectShell(handle).orElse(null);
-        var context = registry.executionContext(args).orElse(null);
+    private static McpSchema.CallToolResult managedShellStatus(Map<String, Object> args, HandleRegistry registry) {
+        String handle = stringArg(args, "shellHandle", true);
+        if (registry.expectShell(handle).isEmpty()) return error("Use a shellHandle returned by shell_open or shell_open_child.");
         String terminal = registry.terminalHandle(args);
-        if (shell == null || terminal == null || context == null
-                || context.sshHandle() == null || context.identity() == null) {
-            return error("A verified SSH expect shell is required.");
+        String child = registry.childShell(handle);
+        String process = registry.activeProcess(terminal);
+        var view = new LinkedHashMap<String, Object>();
+        view.put("shellHandle", handle);
+        view.put("status", child != null ? "suspended" : process != null ? "running"
+                : registry.terminalReserved(terminal) ? "busy" : "ready");
+        if (child != null) view.put("childShellHandle", child);
+        else if (process != null) {
+            view.put("processHandle", process);
+            var running = registry.process(process);
+            if (running != null && "authentication_required".equals(running.view(process, 0).get("status"))) {
+                view.put("status", "authentication_required");
+            }
         }
-        var ssh = registry.ssh(context.sshHandle()).orElse(null);
-        if (ssh == null) return error("A verified SSH expect shell is required.");
+        return ok(view);
+    }
+
+    private static McpSchema.CallToolResult closeManagedShell(Map<String, Object> args, HandleRegistry registry) {
+        String handle = stringArg(args, "shellHandle", true);
+        var shell = registry.expectShell(handle).orElse(null);
+        if (shell == null) return error("Use a shellHandle returned by shell_open or shell_open_child.");
+        String parent = registry.parentShell(handle);
+        if (parent == null) return closeResult("shell", registry.closeExpectShell(handle));
         try {
-            String fingerprint = ssh.getConnection().getHostKey().getFingerprint();
-            Runnable release = registry.reserveElevation(terminal);
-            var closeOnAbort = new java.util.concurrent.atomic.AtomicBoolean(true);
-            SshAuthenticationBroker.Request request;
-            try {
-                request = broker.startShellWithResult(owner, ssh.getHost(), ssh.getPort(), context.identity(),
-                        fingerprint, () -> {
-                            try { if (closeOnAbort.get()) registry.closeShell(terminal); }
-                            finally { release.run(); }
-                        }, interaction -> {
-                            String method = nested ? "su" : "sudo";
-                            var password = new java.util.concurrent.atomic.AtomicReference<String>();
-                            ExpectShell.PasswordPromptDisplay prompt = ignored -> {
-                                try {
-                                    String description = "Password for " + method + " as " + target;
-                                    if (!nested) description += ". Command: " + command;
-                                    String answer = interaction.request(method, List.of(description)).getFirst();
-                                    if (answer.isEmpty() || answer.chars().anyMatch(Character::isISOControl)) {
-                                        throw new IllegalArgumentException("Invalid elevation response");
-                                    }
-                                    password.set(answer);
-                                    return answer;
-                                } catch (Exception failure) {
-                                    throw new IllegalStateException("Elevation response unavailable");
+            shell.exit();
+            registry.forgetNestedExpectShell(handle);
+            return ok(Map.of("shellHandle", handle, "closed", true, "parentShellHandle", parent));
+        } catch (Exception failure) {
+            registry.closeExpectShell(handle);
+            return error("The child could not exit cleanly. Its terminal was closed.");
+        }
+    }
+
+    private static McpSchema.CallToolResult startManagedCommand(Map<String, Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, String owner, String operation) {
+        String handle = stringArg(args, "shellHandle", true);
+        String command = stringArg(args, "cmd", true);
+        String pattern = stringArg(args, "passwordPrompt", false);
+        var shell = registry.expectShell(handle).orElse(null);
+        String terminal = registry.terminalHandle(args);
+        if (shell == null || terminal == null) return error("Use a shellHandle returned by shell_open or shell_open_child.");
+        if (command.isBlank() || command.length() > 8192 || command.chars().anyMatch(c -> c != '\t' && Character.isISOControl(c))
+                || CommandBoundary.MARKER_LITERALS.stream().anyMatch(command::contains)
+                || pattern != null && (pattern.isBlank() || pattern.length() > 256
+                    || pattern.chars().anyMatch(Character::isISOControl))) {
+            return error("Invalid shell command or prompt.");
+        }
+        boolean child = operation.equals("shell_open_child");
+        boolean withPassword = operation.equals("shell_exec_with_password_prompt");
+        boolean blocking = operation.equals("shell_execute_and_output");
+        int timeout = blocking ? intArg(args, "timeoutMs", 30_000) : 0;
+        if (blocking && (timeout < 1 || timeout > 60_000)) return error("timeoutMs must be between 1 and 60000.");
+        var context = registry.executionContext(args).orElse(null);
+        var ssh = context == null || context.sshHandle() == null ? null : registry.ssh(context.sshHandle()).orElse(null);
+        if ((child || withPassword) && (broker == null || ssh == null || context.identity() == null)) {
+            return error("A verified SSH connection and local interaction provider are required.");
+        }
+        Runnable release = registry.reserveElevation(terminal);
+        Runnable close = () -> {
+            try { registry.closeShell(terminal); } finally { release.run(); }
+        };
+        var process = child ? null : new ManagedShellProcess(handle, terminal, release);
+        String processHandle;
+        try {
+            processHandle = child ? null : registry.registerProcess(process);
+        } catch (RuntimeException failure) {
+            release.run();
+            return error("Shell process capacity reached.");
+        }
+        try {
+            if (!child && !withPassword) {
+                process.start(shell.executeCommand(command, false, false), null, close);
+                if (blocking) process.await(timeout);
+                return ok(process.view(processHandle, blocking && !process.active() ? 65_536 : 0));
+            }
+            var attached = new java.util.concurrent.atomic.AtomicBoolean();
+            var request = broker.startShellWithResult(owner, ssh.getHost(), ssh.getPort(), context.identity(),
+                    ssh.getConnection().getHostKey().getFingerprint(), () -> {
+                        if (!attached.get()) {
+                            close.run();
+                        }
+                    }, interaction -> {
+                        var used = new java.util.concurrent.atomic.AtomicReference<String>();
+                        ExpectShell.PasswordPromptDisplay prompt = ignored -> {
+                            try {
+                                String answer = interaction.request("command-password", List.of(
+                                        "Password requested by command: " + command)).getFirst();
+                                if (!used.compareAndSet(null, answer) || answer.isEmpty()
+                                        || answer.chars().anyMatch(Character::isISOControl)) {
+                                    throw new IllegalArgumentException("Invalid password response");
                                 }
-                            };
-                            var matcher = new com.sshtools.client.shell.ShellDefaultMatcher();
-                            if (nested) {
-                                var child = shell.su("su - " + target, prompt, matcher);
-                                return ignored -> registry.inSession(owner, () -> {
-                                    String childHandle = registry.registerChildExpectShell(child, handle, "su " + target);
-                                    release.run();
-                                    return Map.of("expectShellHandle", handle, "childExpectShellHandle", childHandle,
-                                            "targetUser", target);
-                                });
+                                return answer;
+                            } catch (Exception failure) {
+                                throw new IllegalStateException("Password response unavailable");
                             }
-                            String marker = "maverick-sudo-" + java.util.UUID.randomUUID() + ":";
-                            // Keep the marker out of the echoed command and run sudo in the existing terminal.
-                            String quotedPrompt = shellQuote(marker.substring(0, 14)) + shellQuote(marker.substring(14));
-                            var process = shell.sudo("sudo -p " + quotedPrompt + " -u " + target
-                                    + " -- sh -c " + shellQuote(command), prompt, marker, matcher);
-                            process.waitFor();
-                            var result = shellProcessPayload(handle, process);
-                            String output = result.get("output").toString().replace(marker, "");
-                            String used = password.getAndSet(null);
-                            if (used != null) output = output.replace(used, "[redacted]");
-                            result.put("output", output);
-                            closeOnAbort.set(false);
-                            release.run();
-                            return ignored -> result;
-                        });
-            } catch (RuntimeException failure) {
-                release.run();
-                throw failure;
+                        };
+                        var matcher = new com.sshtools.client.shell.ShellDefaultMatcher();
+                        if (child) {
+                            var nested = pattern == null ? shell.su(command, prompt, matcher)
+                                    : shell.su(command, prompt, pattern, matcher);
+                            return ignored -> registry.inSession(owner, () -> {
+                                String nestedHandle = registry.registerChildExpectShell(nested, handle, command);
+                                release.run();
+                                return Map.of("shellHandle", nestedHandle, "parentShellHandle", handle);
+                            });
+                        }
+                        var running = pattern == null ? shell.sudo(command, prompt, matcher)
+                                : shell.sudo(command, prompt, pattern, matcher);
+                        attached.set(true);
+                        process.start(running, used.getAndSet(null), close);
+                        return ignored -> Map.of("processHandle", processHandle);
+                    });
+            if (!child) {
+                process.approval(request);
+                return ok(process.view(processHandle, 0));
             }
             var initial = request.initial();
             return ok("authenticated".equals(initial.get("status")) ? request.complete(registry) : initial);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
-            return error("Elevation request interrupted.");
+            if (process != null) return ok(process.view(processHandle, 0));
+            return error("The child shell request was interrupted.");
         } catch (Exception failure) {
-            return error("Could not start elevation on this expect shell.");
+            close.run();
+            return error("Could not run the command on this shell.");
         }
     }
 
-    private static String shellQuote(String value) {
-        return "'" + value.replace("'", "'\\''") + "'";
-    }
-
-    private static McpSchema.CallToolResult expectShellIsClosed(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "closed", expectShell.get().isClosed()));
-    }
-
-    private static McpSchema.CallToolResult expectShellExit(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-
+    private static McpSchema.CallToolResult shellProcess(Map<String, Object> args, HandleRegistry registry, String operation) {
+        String handle = stringArg(args, "processHandle", true);
+        var process = registry.process(handle);
+        if (process == null) return error("Use a processHandle returned by shell_exec or shell_exec_with_password_prompt.");
         try {
-            expectShell.get().exit();
-            if (registry.nestedExpectShell(expectShellHandle)) registry.forgetNestedExpectShell(expectShellHandle);
-            else registry.closeExpectShell(expectShellHandle);
-            return ok(Map.of("expectShellHandle", expectShellHandle, "closed", true));
+            return switch (operation) {
+                case "shell_process_read" -> {
+                    int limit = intArg(args, "maxChars", 8192);
+                    if (limit < 2 || limit > 65_536) yield error("maxChars must be between 2 and 65536.");
+                    yield ok(process.view(handle, limit));
+                }
+                case "shell_process_write" -> {
+                    String input = stringArg(args, "data", true);
+                    if (input.length() > 8192 || input.chars().anyMatch(Character::isISOControl)) {
+                        yield error("Process input must be a single line of text.");
+                    }
+                    yield process.write(input, boolArg(args, "appendNewline", true))
+                            ? ok(Map.of("processHandle", handle, "written", true))
+                            : error("This process is not accepting input. Check shell_process_status.");
+                }
+                case "shell_process_cancel" -> {
+                    if (process.active()) {
+                        if (process.interrupt()) process.await(1500);
+                        if (process.active()) {
+                            registry.closeShell(process.terminal, "cancelled");
+                            process.cancelApproval();
+                        }
+                    }
+                    var result = process.view(handle, 0);
+                    result.put("terminalClosed", registry.shell(process.terminal).isEmpty());
+                    yield ok(result);
+                }
+                default -> ok(process.view(handle, 0));
+            };
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return error("Process cancellation was interrupted. Check shell_process_status.");
+        } catch (IOException failure) {
+            return error("Could not write to the shell process.");
         }
-        catch (Exception e) {
-            return error("expect_exit failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellGetNewline(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "newline", expectShell.get().getNewline()));
-    }
-
-    private static McpSchema.CallToolResult expectShellExecuteWithOutput(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-
-        try {
-            return ok(Map.of(
-                    "expectShellHandle", expectShellHandle,
-                    "cmd", cmd,
-                    "output", expectShell.get().executeWithOutput(cmd)));
-        }
-        catch (Exception e) {
-            return error("expect_execute_with_output failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellExecuteWithExitCode(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-
-        try {
-            return ok(Map.of(
-                    "expectShellHandle", expectShellHandle,
-                    "cmd", cmd,
-                    "exitCode", expectShell.get().executeWithExitCode(cmd)));
-        }
-        catch (Exception e) {
-            return error("expect_execute_with_exit_code failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellExecute(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-
-        try {
-            expectShell.get().execute(cmd);
-            return ok(Map.of("expectShellHandle", expectShellHandle, "cmd", cmd, "executed", true));
-        }
-        catch (Exception e) {
-            return error("expect_execute failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellExecuteCommand(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        String cmd = stringArg(args, "cmd", true);
-        boolean matchPromptMarker = boolArg(args, "matchPromptMarker", false);
-        boolean consume = boolArg(args, "consume", true);
-        String charset = stringArg(args, "charset", false);
-        if (!consume) {
-            return error("expect_execute_command requires consume=true; asynchronous ShellProcess handles are not retained.");
-        }
-
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown or closed expectShellHandle: " + expectShellHandle);
-        }
-        try {
-            ShellProcess process = charset == null
-                    ? expectShell.get().executeCommand(cmd, matchPromptMarker, consume)
-                    : expectShell.get().executeCommand(cmd, matchPromptMarker, consume, charset);
-            return ok(shellProcessPayload(expectShellHandle, process));
-        }
-        catch (Exception e) {
-            return error("expect_execute_command failed: " + e.getMessage());
-        }
-    }
-
-    private static McpSchema.CallToolResult expectShellGetNumCommandsExecuted(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "numCommandsExecuted", expectShell.get().getNumCommandsExecuted()));
-    }
-
-    private static McpSchema.CallToolResult expectShellGetOsType(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "osType", expectShell.get().getOsType()));
-    }
-
-   private static McpSchema.CallToolResult expectShellGetOsDescription(Map<String, Object> args, HandleRegistry registry) {
-        String expectShellHandle = stringArg(args, "expectShellHandle", true);
-        Optional<ExpectShell> expectShell = registry.expectShell(expectShellHandle);
-        if (expectShell.isEmpty()) {
-            return error("Unknown expectShellHandle: " + expectShellHandle);
-        }
-        return ok(Map.of("expectShellHandle", expectShellHandle, "osDescription", expectShell.get().getOsDescription()));
     }
 
     private static McpSchema.CallToolResult sftpOpen(Map<String, Object> args, HandleRegistry registry) {
@@ -1548,7 +1319,7 @@ final class McpToolset {
         String sftpHandle = stringArg(args, "sftpHandle", true);
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             return ok(Map.of("sftpHandle", sftpHandle, "pwd", sftp.get().pwd()));
@@ -1563,7 +1334,7 @@ final class McpToolset {
         String path = stringArg(args, "path", true);
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             sftp.get().cd(path);
@@ -1583,7 +1354,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             SftpFile[] files;
@@ -1614,7 +1385,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             SftpFileAttributes attrs = followLink ? sftp.get().stat(path) : sftp.get().statLink(path);
@@ -1632,7 +1403,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             if (parents) {
@@ -1654,7 +1425,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             sftp.get().rmdir(path);
@@ -1673,7 +1444,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             sftp.get().rm(path, force, recursive);
@@ -1692,7 +1463,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             sftp.get().rename(oldPath, newPath, posix);
@@ -1710,7 +1481,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             sftp.get().symlink(target, linkPath);
@@ -1728,7 +1499,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             PosixPermissions perms = PosixPermissionsBuilder.create().fromFileModeString(permissions).build();
@@ -1748,7 +1519,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             if (owner != null && group != null) {
@@ -1778,7 +1549,7 @@ final class McpToolset {
 
         Optional<SftpClient> sftp = registry.sftp(sftpHandle);
         if (sftp.isEmpty()) {
-            return error("Unknown sftpHandle: " + sftpHandle);
+            return error("Use an sftpHandle returned by sftp_open, rather than an sshHandle");
         }
         try {
             int flags = 0;
@@ -1812,7 +1583,7 @@ final class McpToolset {
 
         Optional<SftpHandle> handle = registry.sftpFile(fileHandleId);
         if (handle.isEmpty()) {
-            return error("Unknown sftpFileHandle: " + fileHandleId);
+            return error("Use an sftpFileHandle returned by sftp_file_open");
         }
         try {
             byte[] buffer = new byte[length];
@@ -1853,7 +1624,7 @@ final class McpToolset {
 
         Optional<SftpHandle> handle = registry.sftpFile(fileHandleId);
         if (handle.isEmpty()) {
-            return error("Unknown sftpFileHandle: " + fileHandleId);
+            return error("Use an sftpFileHandle returned by sftp_file_open");
         }
         try {
             byte[] bytes = base64 ? Base64.getDecoder().decode(data) : data.getBytes(StandardCharsets.UTF_8);
@@ -2070,7 +1841,7 @@ final class McpToolset {
             java.time.Instant startedAt = java.time.Instant.now();
             McpSchema.CallToolResult result = null;
             try {
-                result = registry.terminalHandle(args) == null
+                result = toolName.equals("shell_status") || registry.terminalHandle(args) == null
                         ? registry.inSession(owner, () -> executor.execute(args))
                         : registry.useTerminal(args, () -> registry.inSession(owner, () -> executor.execute(args)),
                                 () -> error("The terminal is busy or a nested shell is active."));
@@ -2153,16 +1924,6 @@ final class McpToolset {
         catch (Exception e) {
             return Optional.empty();
         }
-    }
-
-    private static Map<String, Object> shellProcessPayload(String expectShellHandle, ShellProcess process) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("expectShellHandle", expectShellHandle);
-        payload.put("active", process.isActive());
-        payload.put("exitCode", process.getExitCode());
-        payload.put("succeeded", process.hasSucceeded());
-        payload.put("output", process.getCommandOutput());
-        return payload;
     }
 
     private static Map<String, Object> sftpAttributesToMap(SftpFileAttributes attrs) {

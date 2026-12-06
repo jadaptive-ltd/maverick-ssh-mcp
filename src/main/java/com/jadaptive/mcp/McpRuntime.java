@@ -359,7 +359,7 @@ public final class McpRuntime implements AutoCloseable {
                 debugRequests, mode == Mode.STDIO, gate, scoped, authentication);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
-                .instructions("Maverick Synergy MCP server. Use handle-based tools for SSH, stateless ssh_exec commands, interactive shells, local sockets, SFTP, tunnels, and SCP workflows.")
+                .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle.")
                 .requestTimeout(Duration.ofSeconds(60))
                 .immediateExecution(true)
                 .build();

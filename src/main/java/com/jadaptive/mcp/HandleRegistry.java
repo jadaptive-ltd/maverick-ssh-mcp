@@ -60,6 +60,44 @@ public final class HandleRegistry implements Closeable {
                 .toList());
         return available;
     }
+    private final ConcurrentMap<String, ManagedShellProcess> processes = new ConcurrentHashMap<>();
+
+    synchronized String registerProcess(ManagedShellProcess process) {
+        purgeProcesses();
+        if (processes.size() >= 128) throw new IllegalStateException("Shell process capacity reached");
+        return put(processes, process, "process");
+    }
+
+    private void purgeProcesses() {
+        processes.forEach((id, process) -> {
+            if (process.expired()) closeAndRemove(processes, id);
+        });
+    }
+
+    ManagedShellProcess process(String id) {
+        purgeProcesses();
+        return id == null ? null : processes.get(id);
+    }
+
+    String activeProcess(String terminal) {
+        return processes.entrySet().stream().filter(entry ->
+                terminal.equals(entry.getValue().terminal) && entry.getValue().active())
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
+
+    String childShell(String shellHandle) {
+        return expectShellParents.entrySet().stream().filter(entry -> shellHandle.equals(entry.getValue()))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
+
+    String parentShell(String shellHandle) {
+        return expectShellParents.get(shellHandle);
+    }
+
+    boolean terminalReserved(String terminal) {
+        return elevationPending.contains(terminal);
+    }
+
     private final ConcurrentMap<String, SshClient> sshClients = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, SessionChannelNG> shells = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ExpectShell> expectShells = new ConcurrentHashMap<>();
@@ -91,7 +129,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     String registerShell(SessionChannelNG channel, String sshHandle, boolean interactive) {
-        String shellHandle = put(shells, channel, "shell");
+        String shellHandle = put(shells, channel, "terminal");
         if (sshHandle != null) {
             shellSshOwners.put(shellHandle, sshHandle);
         }
@@ -106,7 +144,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     String registerExpectShell(ExpectShell shell, String shellHandle) {
-        String expectShellHandle = put(expectShells, shell, "expectshell");
+        String expectShellHandle = put(expectShells, shell, "shell");
         if (shellHandle != null) {
             expectShellOwners.put(expectShellHandle, shellHandle);
         }
@@ -129,7 +167,7 @@ public final class HandleRegistry implements Closeable {
     private final java.util.Set<String> elevationPending = ConcurrentHashMap.newKeySet();
 
     String terminalHandle(Map<String, Object> args) {
-        String expect = handleArg(args, "expectShellHandle");
+        String expect = logicalShellHandle(args);
         return expect == null ? handleArg(args, "shellHandle") : expectShellOwners.get(expect);
     }
 
@@ -139,7 +177,7 @@ public final class HandleRegistry implements Closeable {
     <T> T useTerminal(Map<String, Object> args, java.util.function.Supplier<T> action,
             java.util.function.Supplier<T> unavailable) {
         String terminal = terminalHandle(args);
-        String expect = handleArg(args, "expectShellHandle");
+        String expect = logicalShellHandle(args);
         if (terminal == null) return action.get();
         synchronized (terminalLocks[Math.floorMod(terminal.hashCode(), terminalLocks.length)]) {
             if (elevationPending.contains(terminal)) return unavailable.get();
@@ -194,7 +232,9 @@ public final class HandleRegistry implements Closeable {
      * known to the registry contribute; caller-supplied host or identity values are never used.
      */
     Optional<ExecutionContext> executionContext(Map<String, Object> args) {
-        String expectShellHandle = handleArg(args, "expectShellHandle");
+        String expectShellHandle = logicalShellHandle(args);
+        var process = process(handleArg(args, "processHandle"));
+        if (process != null) expectShellHandle = process.shellHandle;
         String shellHandle = handleArg(args, "shellHandle");
         String sshHandle = handleArg(args, "sshHandle");
 
@@ -250,6 +290,13 @@ public final class HandleRegistry implements Closeable {
                 privilegeChain, persistent));
     }
 
+    private String logicalShellHandle(Map<String, Object> args) {
+        String expect = handleArg(args, "expectShellHandle");
+        if (expect != null) return expect;
+        String shell = handleArg(args, "shellHandle");
+        return shell != null && expectShells.containsKey(shell) ? shell : null;
+    }
+
     private static String handleArg(Map<String, Object> args, String name) {
         return args.get(name) instanceof String value && !value.isBlank() ? value : null;
     }
@@ -302,10 +349,17 @@ public final class HandleRegistry implements Closeable {
     }
 
     boolean closeShell(String id) {
+        return closeShell(id, "closed");
+    }
+
+    boolean closeShell(String id, String processState) {
+        boolean closed = closeAndRemove(shells, id);
         closeOwned(expectShellOwners, id, this::closeExpectShellOnly);
         shellSshOwners.remove(id);
         interactiveShells.remove(id);
-        return closeAndRemove(shells, id);
+        processes.values().stream().filter(process -> id.equals(process.terminal))
+                .forEach(process -> process.finish(processState, null));
+        return closed;
     }
 
     boolean closeExpectShell(String id) {
@@ -340,8 +394,7 @@ public final class HandleRegistry implements Closeable {
     Map<String, Object> snapshot() {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("ssh", summarizeSsh());
-        map.put("shell", summarize(shells));
-        map.put("expectshell", summarize(expectShells));
+        map.put("shell", summarize(expectShells));
         map.put("sftp", summarize(sftpClients));
         map.put("sftpfile", summarize(sftpFiles));
         map.put("tunnel", summarize(tunnels));
@@ -359,6 +412,7 @@ public final class HandleRegistry implements Closeable {
         all.clear();
         all.addAll(shells.keySet());
         all.forEach(this::closeShell);
+        processes.keySet().forEach(id -> closeAndRemove(processes, id));
         all.clear();
         all.addAll(sshClients.keySet());
         all.forEach(this::closeSsh);

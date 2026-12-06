@@ -15,6 +15,25 @@ Maverick SSH MCP is a handle-oriented MCP server for SSH automation.
 - MCP resources for handle registry and destructive-operation policy.
 - `get_version` tool for reporting the installed and cached available versions.
 
+## Interactive commands
+
+Open a persistent terminal with `shell_open` using an `sshHandle`. Pass
+the returned `shellHandle` to `shell_exec` to start a command and receive
+a `processHandle`. Poll `shell_process_read` until `outputDrained` is true. A completed
+process remains readable for five minutes. If more than 65,536 characters
+accumulate between reads, Maverick discards the oldest output and reports
+`outputTruncated`.
+For ordinary prompts, use `shell_process_write` with the process handle.
+Servers that enforce command mediation disallow interactive process input.
+Use `shell_process_status` to inspect a process without consuming output,
+and `shell_process_cancel` to interrupt it.
+
+Use `shell_execute_and_output` for a command that needs no additional
+input. If it is still running at the timeout, use the returned process
+handle to continue. Use `shell_status` to recover the current handle for
+a running command or nested shell. `shell_close` closes the terminal or
+returns the parent handle when closing a nested shell.
+
 ## SSH authentication
 
 **Give your AI access to your infrastructure, not your credentials.**
@@ -65,7 +84,10 @@ the number of identities it offers. SSH Teams registration remains available.
 
 Remove credential fields and authentication overrides from existing tool
 calls. `ssh_connect` accepts destination details and supported connection
-options. The password-driven `expect_sudo` and `expect_su` tools are disabled.
+options. Use `shell_exec_with_password_prompt` or `shell_open_child` for commands
+that may request a password inside the terminal. Pass the complete command,
+such as `sudo systemctl restart nginx` or `su - deploy`. Enter passwords
+through the configured interaction provider.
 
 ### Interaction providers
 

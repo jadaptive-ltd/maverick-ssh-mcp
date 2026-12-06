@@ -22,7 +22,7 @@ class HandleRegistryExpectShellTest {
         String expectShellHandle = registry.registerExpectShell(expectShell);
 
         @SuppressWarnings("unchecked")
-        List<Map<String, Object>> expectShells = (List<Map<String, Object>>) registry.snapshot().get("expectshell");
+        List<Map<String, Object>> expectShells = (List<Map<String, Object>>) registry.snapshot().get("shell");
         assertEquals(1, expectShells.size());
 
         assertTrue(registry.closeExpectShell(expectShellHandle));

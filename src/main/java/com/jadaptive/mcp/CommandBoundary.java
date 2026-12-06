@@ -18,9 +18,8 @@ final class CommandBoundary {
     /** ExpectShell marker literals; a command must never contain these. */
     static final Set<String> MARKER_LITERALS = Set.of("---BEGIN---", "---END---");
 
-    private static final Set<String> EXPECT_COMMAND_TOOLS = Set.of(
-            "expect_execute", "expect_execute_with_output", "expect_execute_with_exit_code",
-            "expect_execute_command", "expect_su", "expect_sudo");
+    private static final Set<String> SHELL_COMMAND_TOOLS = Set.of(
+            "shell_exec", "shell_execute_and_output", "shell_exec_with_password_prompt", "shell_open_child");
 
     private static final String SUDO_OPTS = "(?:\\s+-[a-zA-Z]*[uUgCDhpRrT]\\s*[^\\s-]\\S*|\\s+-[a-zA-Z]+|\\s+--\\S+)*";
     private static final String SEGMENT = "(?:^|[;&|(`]|\\$\\()\\s*";
@@ -28,7 +27,7 @@ final class CommandBoundary {
 
     /**
      * Interactive identity switches. These change the identity of a persistent shell and are only permitted
-     * through {@code expect_su}, which records the hop in the session's privilege chain.
+     * through {@code shell_open_child}, which records the hop in the session's privilege chain.
      */
     static final java.util.regex.Pattern IDENTITY_SWITCH = java.util.regex.Pattern.compile("(?m)"
             + SEGMENT + "su\\b" + NO_COMMAND
@@ -46,13 +45,13 @@ final class CommandBoundary {
      */
     static Optional<String> check(String toolName, Map<String, Object> args, HandleRegistry registry) {
         Optional<String> violation = checkStructure(toolName, args, registry);
-        if (violation.isPresent() || "expect_su".equals(toolName)) {
+        if (violation.isPresent() || "shell_open_child".equals(toolName)) {
             return violation;
         }
         String command = commandOf(toolName, args);
         if (command != null && IDENTITY_SWITCH.matcher(command).find()) {
             return Optional.of(toolName + " cannot switch user identity while command mediation is active; use "
-                    + "expect_su so the identity change is tracked.");
+                    + "shell_open_child so the identity change is tracked.");
         }
         return Optional.empty();
     }
@@ -61,10 +60,7 @@ final class CommandBoundary {
         if (StandardGatedTool.SSH_EXEC.toolName().equals(toolName) || "shell_open".equals(toolName)) {
             return stringValue(args, "command");
         }
-        if ("shell_write".equals(toolName)) {
-            return stringValue(args, "data");
-        }
-        return EXPECT_COMMAND_TOOLS.contains(toolName) ? stringValue(args, "cmd") : null;
+        return SHELL_COMMAND_TOOLS.contains(toolName) ? stringValue(args, "cmd") : null;
     }
 
     private static Optional<String> checkStructure(String toolName, Map<String, Object> args,
@@ -72,23 +68,10 @@ final class CommandBoundary {
         if (StandardGatedTool.SSH_EXEC.toolName().equals(toolName)) {
             return checkCommand(toolName, stringValue(args, "command"), true);
         }
-        if ("shell_open".equals(toolName)) {
-            String command = stringValue(args, "command");
-            // An interactive shell may be opened, but only for use through expect_open (see shell_write).
-            return command == null || command.isBlank() ? Optional.empty() : checkCommand(toolName, command, true);
+        if ("shell_process_write".equals(toolName)) {
+            return Optional.of("Interactive process input is unavailable while command mediation is active.");
         }
-        if ("shell_write".equals(toolName)) {
-            String shellHandle = stringValue(args, "shellHandle");
-            if (registry.isInteractiveShell(shellHandle)) {
-                return Optional.of("shell_write to an interactive shell is not permitted while command mediation is "
-                        + "active; open an ExpectShell with expect_open and use the expect_execute tools.");
-            }
-            if (args.get("appendNewline") instanceof Boolean append && !append) {
-                return Optional.of("shell_write requires appendNewline=true while command mediation is active.");
-            }
-            return checkCommand(toolName, stringValue(args, "data"), false);
-        }
-        if (EXPECT_COMMAND_TOOLS.contains(toolName)) {
+        if (SHELL_COMMAND_TOOLS.contains(toolName)) {
             return checkCommand(toolName, stringValue(args, "cmd"), false);
         }
         return Optional.empty();

@@ -18,16 +18,16 @@ class CommandBoundaryTest {
     private final HandleRegistry registry = new HandleRegistry();
 
     @Test
-    void allowsSingleLineExpectCommand() {
-        assertTrue(CommandBoundary.check("expect_execute_with_output", Map.of("cmd", "ls -la\t/tmp"), registry)
+    void allowsSingleLineShellCommand() {
+        assertTrue(CommandBoundary.check("shell_execute_and_output", Map.of("cmd", "ls -la\t/tmp"), registry)
                 .isEmpty());
     }
 
     @Test
     void rejectsMultiLinePersistentShellInput() {
-        assertFalse(CommandBoundary.check("expect_execute", Map.of("cmd", "ls\nrm -rf /"), registry).isEmpty());
-        assertFalse(CommandBoundary.check("expect_execute", Map.of("cmd", "ls\rrm -rf /"), registry).isEmpty());
-        assertFalse(CommandBoundary.check("expect_su", Map.of("cmd", "su -\nid"), registry).isEmpty());
+        assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", "ls\nrm -rf /"), registry).isEmpty());
+        assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", "ls\rrm -rf /"), registry).isEmpty());
+        assertFalse(CommandBoundary.check("shell_open_child", Map.of("cmd", "su -\nid"), registry).isEmpty());
     }
 
     @Test
@@ -39,29 +39,21 @@ class CommandBoundaryTest {
     @Test
     void rejectsControlCharacters() {
         assertFalse(CommandBoundary.check("ssh_exec", Map.of("command", "echo \u0000"), registry).isEmpty());
-        assertFalse(CommandBoundary.check("expect_execute", Map.of("cmd", "echo \u001b[2J"), registry).isEmpty());
-        assertFalse(CommandBoundary.check("shell_open", Map.of("command", "cat\u0004"), registry).isEmpty());
+        assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", "echo \u001b[2J"), registry).isEmpty());
     }
 
     @Test
     void rejectsCompletionMarkerLiterals() {
-        assertFalse(CommandBoundary.check("expect_execute_with_exit_code",
+        assertFalse(CommandBoundary.check("shell_execute_and_output",
                 Map.of("cmd", "echo '---END---;PROCESS=1;EXITCODE=0'"), registry).isEmpty());
         assertFalse(CommandBoundary.check("ssh_exec", Map.of("command", "echo ---BEGIN---"), registry).isEmpty());
     }
 
     @Test
-    void permitsOpeningInteractiveShellButNotRawWrites() {
+    void permitsOpeningATerminalButBlocksUnstructuredProcessInputWhenMediated() {
         assertTrue(CommandBoundary.check("shell_open", Map.of("sshHandle", "ssh-1"), registry).isEmpty());
-        // An unknown handle is not interactive; the tool itself reports the unknown handle.
-        assertTrue(CommandBoundary.check("shell_write", Map.of("shellHandle", "shell-x", "data", "id"), registry)
-                .isEmpty());
-    }
-
-    @Test
-    void requiresAppendNewlineForShellWrite() {
-        assertFalse(CommandBoundary.check("shell_write",
-                Map.of("shellHandle", "shell-x", "data", "rm -rf", "appendNewline", false), registry).isEmpty());
+        assertFalse(CommandBoundary.check("shell_process_write",
+                Map.of("processHandle", "process-1", "data", "yes"), registry).isEmpty());
     }
 
     @Test
@@ -70,13 +62,13 @@ class CommandBoundaryTest {
     }
 
     @Test
-    void identitySwitchOnlyThroughExpectSu() {
+    void identitySwitchOnlyThroughOpenChild() {
         for (String cmd : List.of("su -", "su root", "cd /tmp; su", "sudo -i", "sudo -u postgres -s",
                 "sudo su -", "sudo -n su postgres", "doas -s")) {
-            assertFalse(CommandBoundary.check("expect_execute", Map.of("cmd", cmd), registry).isEmpty(), cmd);
-            assertFalse(CommandBoundary.check("expect_sudo", Map.of("cmd", cmd), registry).isEmpty(), cmd);
+            assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", cmd), registry).isEmpty(), cmd);
+            assertFalse(CommandBoundary.check("shell_exec_with_password_prompt", Map.of("cmd", cmd), registry).isEmpty(), cmd);
             assertFalse(CommandBoundary.check("ssh_exec", Map.of("command", cmd), registry).isEmpty(), cmd);
-            assertTrue(CommandBoundary.check("expect_su", Map.of("cmd", cmd), registry).isEmpty(), cmd);
+            assertTrue(CommandBoundary.check("shell_open_child", Map.of("cmd", cmd), registry).isEmpty(), cmd);
         }
     }
 
@@ -84,7 +76,7 @@ class CommandBoundaryTest {
     void allowsNonInteractivePrivilegedCommands() {
         for (String cmd : List.of("sudo systemctl restart nginx", "sudo -u postgres psql -c 'select 1'",
                 "su -c 'id' postgres", "sudo su -c id postgres", "sum file.txt", "ls | sort -u")) {
-            assertTrue(CommandBoundary.check("expect_execute", Map.of("cmd", cmd), registry).isEmpty(), cmd);
+            assertTrue(CommandBoundary.check("shell_exec", Map.of("cmd", cmd), registry).isEmpty(), cmd);
         }
     }
 
