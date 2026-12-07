@@ -332,7 +332,7 @@ final class IniCommandGate implements ToolGate {
             if (rules.contains(rule)) return;
             rules.add(rule);
             section.putAll(directive, rules.toArray(String[]::new));
-            Path temporary = AccessStateFiles.createOwnerOnlyTempFile(parent, ".command-policy-", ".tmp");
+            Path temporary = Files.createTempFile(parent, ".command-policy-", ".tmp");
             try {
                 String serialized = new INIWriter.Builder().withMultiValueMode(MultiValueMode.REPEATED_KEY)
                         .build().write(ini);
