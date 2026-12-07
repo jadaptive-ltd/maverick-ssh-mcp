@@ -1,6 +1,63 @@
 # Maverick SSH MCP
 
-Maverick SSH MCP is a handle-oriented MCP server for SSH automation.
+Maverick SSH MCP gives AI clients access to SSH infrastructure through
+[Maverick Synergy](https://github.com/sshtools/maverick-synergy), the Java SSH API
+from Jadaptive. It supports one-off commands, persistent shells, and file
+operations on the systems you already manage.
+
+## Why we built Maverick SSH MCP
+
+We've spent 25 years building SSH software, from J2SSH to Maverick Synergy.
+Maverick SSH MCP brings that experience to a question that comes up as soon as
+an AI client can work with real infrastructure. How do you give it useful SSH
+access while keeping authentication in your hands?
+
+Maverick resolves SSH credentials in its own process. It can use your existing
+SSH configuration, local keys, SSH agent, or SSH Teams enrolment. If a connection
+needs your input, you verify the host key or enter the credential in a local
+browser or through `maverick-auth`. The AI client gets the connection handle
+after authentication. Your password, private key, and passphrase stay outside
+the conversation.
+
+## Why use SSH through MCP?
+
+A routine investigation often involves several steps. Check which service is
+failing, read its recent logs, then inspect a configuration file. MCP gives the
+client dedicated tools for those operations and handles that identify the SSH
+connection, shell, and running command.
+
+In a persistent shell, each command has its own process handle. The client can
+stream its output, respond to an ordinary prompt, or cancel it while keeping
+the shell's working directory and environment for the next command. That gives
+the client a clear place to read each command's output, even during a long
+operation such as following a log. A command that needs a password can request
+it through the separate authentication channel.
+
+## Where the trust sits
+
+Opening an SSH shell in a standard local installation gives the AI client the
+command access of the SSH account. Once connected, it can read or change what
+that account can reach through the exposed tools. Host-key verification
+confirms the server's identity. Credential separation keeps secrets out of the
+AI conversation. Neither limits what an authenticated session can do.
+Use an SSH account whose permissions match what you're prepared to delegate.
+
+Maverick already has separate control points for destinations and tool calls.
+[Managed HTTP access](#managed-http-access) can restrict a bearer token to
+specific SSH server and username pairs. The default delete-operation tool
+policy applies to the relevant MCP tools. It does not cover equivalent
+deletions performed through an unrestricted shell.
+
+The process boundary also assumes you trust the OS account running Maverick.
+Other code running as that account may be able to reach its files, SSH agent
+and management channel. Use a separate OS account or container when the AI
+client can run code on the same host.
+
+Per-command handles give us a place to add local command approval and narrowly
+scoped rules in the open-source server. A policy like that would need to cover
+both one-off and persistent-shell execution and account for interactive input
+and privilege changes. Today the standard local setup does not apply those
+rules to each command.
 
 ## Features
 
