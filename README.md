@@ -109,19 +109,28 @@ local provider.
 
 ### Enable secure saves
 
-Set `MAVERICK_AUTH_HSM_PROVIDER` in the server environment to enable
-persistent saves. The default, `disabled`, offers one-time and session
-retention. A configured provider that cannot initialise prevents startup.
-A provider failure during a save leaves no new stored credential and the
-CLI reports that the save failed. There is no automatic provider fallback.
+The default, `auto`, offers **Save securely** when a usable current-user
+platform store is available. macOS uses Keychain, Windows uses DPAPI, and
+Linux desktop uses Secret Service if `/usr/bin/secret-tool` and a D-Bus
+session are available. **Use once** remains the default choice. If automatic
+setup cannot open the platform store, one-time and session retention remain
+available. Set `MAVERICK_AUTH_HSM_PROVIDER=disabled` to turn off secure saves.
+
+A vault opened with a platform provider stays bound to that provider and
+key. Keep the same OS account and vault location. Existing vaults configured
+with software or hardware providers still require their original settings.
+An explicitly configured provider that cannot initialise prevents startup.
 
 | Provider | Configuration |
 | --- | --- |
+| `keychain`, `dpapi`, `secret-service` | Explicitly select macOS Keychain, Windows DPAPI, or Linux Secret Service. |
 | `software` | Defaults to `hsm/ssh-credentials.p12` under the persistent state directory. Set `MAVERICK_AUTH_HSM_KEYSTORE` to override it and provide `MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD` via deployment secrets. Jadaptive HSM manages the keystore. This option also works without desktop services or hardware. |
 | `pkcs11` | Set `MAVERICK_AUTH_HSM_PKCS11_CONFIG` to the provider's SunPKCS11 configuration and make its library and token accessible to the server. |
-| `linux`, `windows`, `mac`, `secure-enclave` | Select the corresponding Jadaptive HSM native backend. The host must expose the required hardware or OS key store to the server identity. |
+| `windows`, `mac`, `secure-enclave` | Select the corresponding Jadaptive HSM native backend. The host must expose the required hardware or OS key store to the server identity. |
 | `jca` | Set `MAVERICK_AUTH_HSM_JCA_PROVIDER` and `MAVERICK_AUTH_HSM_KEYSTORE_TYPE`. Provide the keystore path and password if required by that provider. |
 | `gcp-kms` | Set `MAVERICK_AUTH_HSM_GCP_KEY_NAME` and configure Google Application Default Credentials or `MAVERICK_AUTH_HSM_GCP_CREDENTIALS_PATH`. |
+
+The legacy `linux` provider rejects startup because it cannot persist keys. Use `pkcs11` with a provisioned TPM token.
 
 Set `MAVERICK_AUTH_HSM_KEY_LABEL` to override the default
 `maverick-ssh-mcp` key label. Configure the required keys and permissions with

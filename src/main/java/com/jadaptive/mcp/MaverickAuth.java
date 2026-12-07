@@ -137,6 +137,7 @@ public final class MaverickAuth {
             if (List.of("password", "passphrase").contains(request.path("authenticationMethod").asText())) {
                 boolean canSave = false;
                 for (JsonNode option : request.path("retentionOptions")) canSave |= "SAVED".equals(option.asText());
+                if (!canSave) terminal.writer().println("Secure saving is unavailable on this MCP server.");
                 String label = canSave ? "Retention (1 use once, 2 remember until MCP restart, 3 save securely)"
                         : "Retention (1 use once, 2 remember until MCP restart)";
                 String choice = readChoice(terminal, label, canSave ? List.of("1", "2", "3") : List.of("1", "2"), "1");

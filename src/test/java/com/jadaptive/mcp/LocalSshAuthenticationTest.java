@@ -21,6 +21,17 @@ class LocalSshAuthenticationTest {
     @TempDir Path directory;
 
     @Test
+    void automaticProviderDoesNotReplaceAnExistingLegacyVault() throws Exception {
+        Path state = directory.resolve("auth-hsm-vault");
+        Files.createDirectories(state);
+        Path legacyEntry = state.resolve("a".repeat(64));
+        Files.writeString(legacyEntry, "existing ciphertext");
+        assertNull(AuthHsmConfiguration.open(java.util.Map.of(), directory));
+        assertEquals("existing ciphertext", Files.readString(legacyEntry));
+        assertFalse(Files.exists(state.resolve(".platform-provider")));
+    }
+
+    @Test
     @Timeout(20)
     void answersPasswordOutsideMcpAndOnlyTheOriginatingSessionReceivesTheHandle() throws Exception {
         String original = System.getProperty("maverick.auth.known-hosts");

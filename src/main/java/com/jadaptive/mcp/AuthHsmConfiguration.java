@@ -2,6 +2,7 @@ package com.jadaptive.mcp;
 
 import com.jadaptive.hsm.encrypt.HardwareEncryptionProvider;
 import com.jadaptive.hsm.encrypt.HsmEncryptionProvider;
+import com.jadaptive.hsm.encrypt.PlatformEncryptionProvider;
 import com.jadaptive.hsm.encrypt.SoftwareEncryptionProvider;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -22,16 +23,94 @@ final class AuthHsmConfiguration {
         if (configuration.containsKey("MAVERICK_AUTH_VAULT_KEY_FILE")) {
             throw new IOException("Replace the legacy authentication vault setting with MAVERICK_AUTH_HSM_PROVIDER");
         }
-        String provider = configuration.getOrDefault(PREFIX + "PROVIDER", "disabled").strip();
+        String provider = configuration.getOrDefault(PREFIX + "PROVIDER", "auto").strip();
         if (provider.equals("disabled")) return null;
+        Path state = persistentDirectory.resolve("auth-hsm-vault");
+        if (provider.equals("auto")) {
+            try {
+                var backend = PlatformEncryptionProvider.currentPlatform().orElse(null);
+                return backend == null ? null : platform(state, backend);
+            } catch (IOException | RuntimeException | LinkageError failure) {
+                System.getLogger(AuthHsmConfiguration.class.getName()).log(System.Logger.Level.INFO,
+                        "Secure credential saving is unavailable. Configure an HSM provider to enable it.");
+                return null;
+            }
+        }
+        var platformBackend = switch (provider) {
+            case "keychain" -> PlatformEncryptionProvider.Backend.MAC_KEYCHAIN;
+            case "dpapi" -> PlatformEncryptionProvider.Backend.WINDOWS_DPAPI;
+            case "secret-service" -> PlatformEncryptionProvider.Backend.LINUX_SECRET_SERVICE;
+            default -> null;
+        };
+        if (platformBackend != null) return platform(state, platformBackend);
+        if (Files.exists(state.resolve(".platform-provider"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("This vault uses a platform provider. Reopen it with the original provider.");
+        }
         HsmEncryptionProvider encryption;
         try {
             encryption = provider.equals("software") ? software(configuration, persistentDirectory) : hardware(provider, configuration);
         } catch (RuntimeException | LinkageError exception) {
             throw new IOException("The configured credential HSM provider could not be initialized");
         }
-        Path state = persistentDirectory.resolve("auth-hsm-vault");
         return new AuthCredentialVault(state, encryption);
+    }
+
+    private static AuthCredentialVault platform(Path state, PlatformEncryptionProvider.Backend backend)
+            throws IOException {
+        AccessStateFiles.createPrivateDirectory(state);
+        return FileLocalAccessStore.locked(state, () -> {
+            Path marker = state.resolve(".platform-provider");
+            boolean bound = Files.exists(marker, LinkOption.NOFOLLOW_LINKS);
+            String namespace = "maverick-ssh-mcp." + hashPath(state);
+            String fingerprint = backend.name() + "\n" + namespace + "\n";
+            String probe = "maverick-platform-vault:" + namespace;
+            if (bound) {
+                if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) || Files.size(marker) > 16384) {
+                    throw new IOException("Invalid credential vault provider record");
+                }
+                AccessStateFiles.verifyOwnerOnly(marker);
+                String binding = Files.readString(marker);
+                if (!binding.startsWith(fingerprint)) throw new IOException("Credential vault provider changed");
+                var encryption = PlatformEncryptionProvider.open(backend, namespace, false);
+                if (!probe.equals(platformProbe(encryption, binding.substring(fingerprint.length()), false))) {
+                    throw new IOException("Credential vault key changed");
+                }
+                return new AuthCredentialVault(state, encryption);
+            }
+            try (var entries = Files.list(state)) {
+                if (entries.anyMatch(path -> path.getFileName().toString().matches("[a-f0-9]{64}"))) {
+                    throw new IOException("The existing credential vault requires its original HSM provider");
+                }
+            }
+            var encryption = PlatformEncryptionProvider.open(backend, namespace, true);
+            var vault = new AuthCredentialVault(state, encryption);
+            String binding = fingerprint + platformProbe(encryption, probe, true);
+            Path temp = AccessStateFiles.createOwnerOnlyTempFile(state, ".platform-provider-", ".tmp");
+            try {
+                Files.writeString(temp, binding);
+                Files.move(temp, marker, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+            return vault;
+        });
+    }
+
+    private static String hashPath(Path state) throws IOException {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(state.toRealPath().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException failure) {
+            throw new IOException("SHA-256 unavailable", failure);
+        }
+    }
+
+    private static String platformProbe(HsmEncryptionProvider encryption, String value, boolean encrypt) throws IOException {
+        try {
+            return encrypt ? encryption.encrypt(value) : encryption.decrypt(value);
+        } catch (Exception | LinkageError failure) {
+            throw new IOException("Credential vault key unavailable", failure);
+        }
     }
 
     static SoftwareEncryptionProvider software(Map<String, String> configuration) throws IOException {
