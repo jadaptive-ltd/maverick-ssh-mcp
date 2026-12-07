@@ -10,6 +10,7 @@ module com.jadaptive.mcp {
 	requires com.sshtools.synergy.client;
 	requires com.sshtools.agent;
 	requires com.jadaptive.hsm;
+	requires com.sshtools.uhttpd;
 	requires java.net.http;
 	requires jdk.httpserver;
 	requires jetty.servlet.api;

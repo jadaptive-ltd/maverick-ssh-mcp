@@ -9,7 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import tools.jackson.databind.ObjectMapper;
@@ -22,22 +24,59 @@ final class LocalInteractionProvider implements AutoCloseable {
     private final SshAuthenticationBroker broker;
     private final InteractionProvider.Requests requests;
 
-    static InteractionProvider create(SshAuthenticationBroker broker) {
+    static InteractionProvider create(SshAuthenticationBroker broker, boolean stdio) {
         return new InteractionProvider() {
+            private LocalBrowserInteraction browser;
+
             public String name() { return "local"; }
 
             public AutoCloseable start(Requests requests) throws IOException {
-                return new LocalInteractionProvider(broker, requests);
+                var terminal = new LocalInteractionProvider(broker, requests);
+                if (stdio && desktopBrowser(System.getenv(), System.getProperty("os.name"), inContainer())) {
+                    try {
+                        browser = new LocalBrowserInteraction(requests);
+                    } catch (IOException | RuntimeException failure) {
+                        System.getLogger(LocalInteractionProvider.class.getName()).log(System.Logger.Level.WARNING,
+                                "Local browser authentication unavailable. Use maverick-auth.");
+                    }
+                }
+                return () -> {
+                    try {
+                        if (browser != null) browser.close();
+                    } finally {
+                        terminal.close();
+                    }
+                };
             }
 
             public String userInstruction(String requestId) {
-                return "Run maverick-auth in a trusted terminal for this MCP instance.";
+                return browser == null ? "Run maverick-auth in a trusted terminal for this MCP instance."
+                        : "Open the authentication link in a browser on the machine running Maverick SSH MCP.";
             }
 
-            public java.util.Optional<String> userCommand(String requestId) {
-                return java.util.Optional.of(command(requestId));
+            public Optional<String> userUrl(String requestId) {
+                return Optional.ofNullable(browser).map(local -> local.url(requestId));
+            }
+
+            public Optional<String> userCommand(String requestId) {
+                return Optional.of(command(requestId));
             }
         };
+    }
+
+    static boolean desktopBrowser(Map<String, String> environment, String platform, boolean container) {
+        if (container || environment.containsKey("SSH_CONNECTION") || environment.containsKey("SSH_CLIENT")
+                || environment.containsKey("SSH_TTY") || environment.containsKey("CI")) return false;
+        String configured = environment.getOrDefault("MAVERICK_AUTH_LOCAL_BROWSER", "auto");
+        if (configured.equalsIgnoreCase("false")) return false;
+        if (configured.equalsIgnoreCase("true")) return true;
+        String os = platform.toLowerCase(Locale.ROOT);
+        if (os.startsWith("mac") || os.startsWith("windows")) return true;
+        return environment.containsKey("DISPLAY") || environment.containsKey("WAYLAND_DISPLAY");
+    }
+
+    private static boolean inContainer() {
+        return Files.exists(Path.of("/.dockerenv")) || Files.exists(Path.of("/run/.containerenv"));
     }
     private final ObjectMapper mapper = new ObjectMapper();
     private final String credential = LocalAccessStore.randomToken();

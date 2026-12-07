@@ -20,6 +20,11 @@ public interface InteractionProvider {
         return Optional.empty();
     }
 
+    /** Optional action URL that the MCP client can present to the user. */
+    default Optional<String> userUrl(String requestId) {
+        return Optional.empty();
+    }
+
     /** The trusted provider may inspect each challenge and submit responses until its expiry. */
     interface Requests {
         List<Challenge> pending();

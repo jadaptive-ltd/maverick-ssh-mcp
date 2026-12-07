@@ -75,6 +75,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
     }
 
     @Override
+    public Optional<String> userUrl(String id) {
+        return selected(id).userUrl(id);
+    }
+
+    @Override
     public Optional<String> userCommand(String id) {
         return selected(id).userCommand(id);
     }

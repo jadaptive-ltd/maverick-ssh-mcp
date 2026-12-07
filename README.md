@@ -38,27 +38,67 @@ returns the parent handle when closing a nested shell.
 
 **Give your AI access to your infrastructure, not your credentials.**
 
-Ask your MCP client to connect using the host, port and SSH username. A clean
-stdio installation needs no registered accounts or servers. The server uses its
-own SSH environment, including `~/.ssh/known_hosts`, selected identities from
-`~/.ssh/config`, standard identity filenames and an accessible SSH agent. Add
-the server's host key in that environment by verifying its fingerprint through
-a trusted channel. When a key is new or changed, run the `maverick-auth`
-command shown by MCP. Compare the presented fingerprint with one obtained
-independently. Type `trust` for a new key or `replace` for a changed key.
-Maverick updates `known_hosts` before continuing SSH authentication. Type
-`reject` to stop. The CLI prompts again if you enter an invalid choice.
-Revoked keys cannot be approved, and a
-read-only `known_hosts` must be updated separately.
+### Ways to sign in
 
-If the connection needs your password, a private key passphrase or a
-keyboard-interactive response, the MCP client receives a request ID and a
-terminal command. Run that command separately using the same OS account that
-runs the MCP server. Check the destination, username and verified fingerprint
-before answering. After authentication succeeds, tell the MCP client to
-continue. It can retrieve the handle with `ssh_auth_complete`. The request
-normally expires after five minutes. Set `MAVERICK_AUTH_TIMEOUT_SECONDS` in
-the server environment to change the lifetime.
+Ask your MCP client to connect with the host, port and SSH username. A clean
+stdio installation can connect without registering hosts or creating a
+Jadaptive account. Maverick uses the SSH configuration and credentials
+available to the OS account running the server.
+
+| Method | How Maverick authenticates | When you need to act |
+| --- | --- | --- |
+| SSH Teams | Uses an SSH certificate from an enrolled device. | Register the device with your SSH Teams deployment. Device registration uses a browser sign-in. |
+| SSH agent | Asks an accessible local agent to sign with an eligible key. | Start or unlock your agent and load the key if needed. |
+| Local private key | Uses eligible keys from `~/.ssh/config` or standard identity filenames. | Enter the passphrase in `maverick-auth` if the selected key is encrypted and its passphrase is needed. |
+| SSH password | Tries an eligible credential held by the MCP server for the verified SSH destination and account. | Enter a password in `maverick-auth` if Maverick needs one. |
+| Keyboard-interactive | Relays SSH server challenges through the configured interaction provider. | Answer the prompts in `maverick-auth`. This can include multiple rounds and one-time codes. |
+
+Maverick tries these providers in the order shown by default. Set
+`MAVERICK_SSH_AUTH_METHODS` to an ordered comma-separated subset of
+`teams,agent,publickey,password,keyboard-interactive`. Supported SSH config
+settings include `Host`, `IdentityFile`, `IdentitiesOnly`,
+`PreferredAuthentications` and method enablement settings. Maverick limits
+the number of identities it offers.
+
+### Verify the SSH host
+
+Maverick checks the server key against `~/.ssh/known_hosts` in its own SSH
+environment before sending credentials. If the key is new or has changed,
+open the authentication link or run the indicated terminal command. Compare the
+fingerprint with one obtained independently. Choose **Trust and save** for a new
+key or **Replace saved key** for a changed key. In the terminal, enter
+`trust` or `replace` respectively. Choose **Reject** or enter `reject` to stop.
+The terminal asks again after an invalid choice. Revoked keys cannot be approved. If the
+known-hosts file is read-only, update it separately.
+
+### Respond in a local browser or terminal
+
+With a desktop stdio installation, Maverick returns an authentication link
+for prompts. Open it in a browser on the machine running Maverick SSH MCP.
+Review the destination, username and host fingerprint before responding.
+The page follows any additional challenges. Once it confirms success, tell
+your MCP client to continue.
+
+The browser listener binds to `127.0.0.1` on a port selected by the OS.
+The link can submit responses only for its own pending request. Treat it as
+private and enter secrets only on the local authentication page.
+Set `MAVERICK_AUTH_LOCAL_BROWSER=false` to prefer the terminal command.
+Docker, SSH-launched stdio, headless Linux and HTTP deployments use the
+terminal flow by default. On a local stdio installation where desktop
+detection misses your browser, set `MAVERICK_AUTH_LOCAL_BROWSER=true`.
+You can also run `maverick-auth` directly to find the pending request.
+
+For the terminal flow:
+
+1. Run the `maverick-auth respond REQUEST_ID` command shown by your MCP client.
+   Use an interactive terminal under the same OS account as the MCP server.
+2. Check the destination, username and verified host fingerprint before
+   responding. The CLI masks secret input.
+3. Once authentication succeeds, tell your MCP client to continue. It can
+   retrieve the authenticated connection handle with `ssh_auth_complete`.
+
+Requests expire after five minutes by default. Set
+`MAVERICK_AUTH_TIMEOUT_SECONDS` in the server environment to change that.
 
 ```sh
 maverick-auth instances
@@ -69,26 +109,20 @@ maverick-auth credentials list
 maverick-auth credentials remove CREDENTIAL_ID
 ```
 
-Use an interactive terminal. The CLI masks secret input. Passwords and key passphrases can be used once (the default) or remembered by
-the running MCP instance until restart. Keyboard-interactive responses are
-single-use.
-Persistent saves are available with a configured Jadaptive HSM provider. The optional managed HTTP account store
-described below is configured separately by the administrator.
+For a password or private key passphrase, **Use once** is the default. You
+can also remember it until the MCP server restarts or [save it securely](#enable-secure-saves)
+when a supported Jadaptive HSM provider is available. Keyboard-interactive
+responses are single-use. [Managed HTTP access](#managed-http-access) has a
+separate administrator-configured account store.
 
-The default provider order is SSH Teams, agent, public key, password, then
-keyboard-interactive. Set `MAVERICK_SSH_AUTH_METHODS` in the server environment
-to an ordered comma-separated subset of
-`teams,agent,publickey,password,keyboard-interactive`. Supported SSH config
-settings include `Host`, `IdentityFile`, `IdentitiesOnly`,
-`PreferredAuthentications` and method enablement settings. The server limits
-the number of identities it offers. SSH Teams registration remains available.
+### Password prompts during shell commands
 
-Remove credential fields and authentication overrides from existing tool
-calls. `ssh_connect` accepts destination details and supported connection
-options. Use `shell_exec_with_password_prompt` or `shell_open_child` for commands
-that may request a password inside the terminal. Pass the complete command,
-such as `sudo systemctl restart nginx` or `su - deploy`. Enter passwords
-through the configured interaction provider.
+Use `shell_exec_with_password_prompt` or `shell_open_child` when a command
+may request a password inside the terminal. Supply the complete command,
+such as `sudo systemctl restart nginx` or `su - deploy`, and answer any
+password prompt through the configured interaction provider. Existing
+`ssh_connect` integrations must remove credential fields and
+authentication overrides from their tool calls.
 
 ### Interaction providers
 
@@ -104,8 +138,9 @@ Providers receive typed challenges with labelled fields, masking, permitted
 retention choices, an expiry, and the verified destination. Responses
 identify each field and the exact challenge being answered. The broker owns
 expiry, cancellation, replay protection, and the connection. The local CLI
-renders those same fields in an interactive terminal. Phase 1 includes the
-local provider.
+renders those fields in an interactive terminal. The bundled local provider
+can also render them in a loopback browser on desktop stdio installations.
+SSH Teams browser sign-in is for device registration.
 
 ### Enable secure saves
 

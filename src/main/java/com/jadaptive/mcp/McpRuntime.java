@@ -94,13 +94,13 @@ public final class McpRuntime implements AutoCloseable {
         try {
             if (provider == null) {
                 String name = System.getenv().getOrDefault("MAVERICK_AUTH_INTERACTION_PROVIDER", "local");
-                provider = name.equals("local") ? LocalInteractionProvider.create(broker) :
+                provider = name.equals("local") ? LocalInteractionProvider.create(broker, mode == Mode.STDIO) :
                         java.util.ServiceLoader.load(InteractionProvider.class).stream()
                                 .map(java.util.ServiceLoader.Provider::get).filter(candidate -> name.equals(candidate.name()))
                                 .findFirst().orElseThrow(() -> new IOException("Unknown authentication interaction provider"));
             }
             if (alternativeAvailable != null) {
-                provider = new FallbackInteractionProvider(LocalInteractionProvider.create(broker), provider, alternativeAvailable);
+                provider = new FallbackInteractionProvider(LocalInteractionProvider.create(broker, mode == Mode.STDIO), provider, alternativeAvailable);
             }
             broker.setInteractionProvider(provider);
             authManagement = provider.start(broker.providerRequests());

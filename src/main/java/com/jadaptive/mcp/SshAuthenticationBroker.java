@@ -426,7 +426,12 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 if (provider != null) {
                     String instruction = provider.userInstruction(id);
                     values.put("instructions", instruction);
-                    provider.userCommand(id).ifPresent(command -> values.put("command", command));
+                    var url = provider.userUrl(id);
+                    if (url.isPresent()) {
+                        values.put("authenticationUrl", url.get());
+                    } else {
+                        provider.userCommand(id).ifPresent(command -> values.put("command", command));
+                    }
                 }
                 values.put("message", "Ask the user to follow the authentication instructions, then check once after they confirm.");
             } else if ("processing".equals(status)) {
