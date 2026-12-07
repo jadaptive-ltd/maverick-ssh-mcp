@@ -3271,9 +3271,6 @@
   ],
   "resources": [
     {
-      "glob": "maverick-ssh-mcp-version.txt"
-    },
-    {
       "glob": "META-INF/maven/com.jadaptive/maverick-ssh-mcp/pom.xml"
     },
     {
