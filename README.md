@@ -91,6 +91,72 @@ handle to continue. Use `shell_status` to recover the current handle for
 a running command or nested shell. `shell_close` closes the terminal or
 returns the parent handle when closing a nested shell.
 
+## Local command, file and tunnel policy
+
+The standard launcher defaults to `--command-policy-mode open`, which uses the
+ordinary tool policy. Choose `strict` to require a rule for each command,
+read-only SFTP path or tunnel. A missing or invalid policy prevents startup.
+Choose `interactive` to request approval for unmatched operations. The policy
+file defaults to `command-policy.ini` in the persistent state directory. Use
+`--command-policy PATH` to override it.
+
+```ini
+[default]
+allow = uptime
+allow = systemctl status *
+
+[deploy@prod.internal]
+allow = systemctl restart (nginx|apache|mysql)
+filesystem = yes
+allow_sftp_path = /home/deploy/*
+allow_sftp_path = /opt/someapp/*
+tunnel = destination.local:2232
+tunnel = destination.remote:*
+
+[lee@other.ssh:2222]
+inherit-default = false
+allow = systemctl status postgresql
+filesystem = no
+```
+
+A destination section names the connected SSH username, host and optional port.
+An omitted port means 22. Use brackets around an IPv6 address, for example
+`[ops@[2001:db8::10]:2222]`. Destination rules inherit `[default]` unless
+`inherit-default = false`. In strict mode, a destination needs an applicable
+permission before Maverick connects.
+
+Command rules apply to both persistent-shell commands and one-off SSH exec
+calls. Match the command name and each argument. `*` means one argument, a
+final `**` means any remaining arguments, and parentheses with pipes specify
+alternatives for a single argument. Commands use simple whitespace-delimited
+tokens. Shell operators, quoting, substitutions and raw process writes are
+blocked in both policy modes. An allowed executable still runs with the
+remote account's permissions and can exercise its own capabilities.
+
+With `filesystem = yes`, SFTP is read-only. With no path rules this permits
+all readable paths. Path rules can also grant read access without an explicit
+`yes`. A host's path list replaces the inherited list when present.
+`filesystem = no` denies SFTP reads even in interactive mode unless the host
+section overrides an inherited setting. An SFTP path can be exact or end in
+`/*` to cover a directory and its descendants. Start the SFTP session at an
+allowed path when the root is outside the policy. Maverick checks the remote
+server's canonical path before opening or listing a resource. Open file handles
+can continue to read the file they were granted until closed. Use remote OS
+permissions to constrain files, including where other processes can change
+the remote filesystem concurrently.
+
+Tunnel rules allow a named TCP destination and either one port or any port on
+that destination. In policy mode the tunnel listener is local and loopback-only.
+Reverse tunnels, Unix socket forwarding, SFTP writes and raw local I/O are
+unavailable in these modes.
+
+In interactive mode, review the exact request and its destination in the local
+browser or `maverick-auth`. You can reject it, approve once, save the exact
+rule, save the broader rule shown on the prompt, or edit the rule. A saved
+rule must match the pending request and is written to its destination section.
+After approval the originating MCP client resumes the request with
+`ssh_auth_complete`.
+
 ## SSH authentication
 
 **Give your AI access to your infrastructure, not your credentials.**
@@ -318,9 +384,11 @@ Reuse the named volume across container replacements to keep SSH Teams registrat
 
 At startup, Maverick SSH MCP reloads the last known available version from
 `~/.maverick-ssh-mcp/maverick-ssh-mcp-available-version.json` (or the directory selected by
-`MCP_OAUTH_STATE_DIR` / `--oauth-state-dir`). It checks the Athene `current` metadata
-endpoint for a newer version when the cache is absent or stale, then approximately once
-per week. A small random jitter is added to the schedule to spread requests.
+`MCP_OAUTH_STATE_DIR` / `--oauth-state-dir`). When enabled, the version check connects
+to `athene.jadaptive.com` for the latest version metadata. It checks immediately
+on startup if the cache is missing, and schedules subsequent checks on a 24-hour
+interval with up to two hours of random jitter in either direction. With an
+existing cache, it schedules the first check from the cache's modification time.
 
 The `get_version` MCP tool returns `currentVersion` and the cached `availableVersion`.
 Checks are best-effort: a network or server failure does not affect other MCP operations.

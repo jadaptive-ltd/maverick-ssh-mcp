@@ -327,7 +327,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     }
                 }
                 this.method = method;
-                this.prompts = prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
+                this.prompts = method.equals(IniCommandGate.APPROVAL) ? List.copyOf(prompts)
+                        : prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
                 challenge = LocalAccessStore.randomToken();
                 response = answer = new CompletableFuture<>();
                 status = rounds++ == 0 ? "pending" : "additional_interaction_required";
@@ -361,6 +362,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     || (save && (vault == null || pendingCredential == null))) return false;
             var choices = hostKeyChoices(method);
             if (!choices.isEmpty() && !choices.contains(values.getFirst())) return false;
+            if (IniCommandGate.APPROVAL.equals(method) && !IniCommandGate.ACTIONS.contains(values.getFirst())) return false;
             if ((remember || save) && pendingCredential != null) {
                 clearCandidate();
                 rememberCandidate = values.getFirst().toCharArray();
@@ -375,7 +377,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             var fields = new java.util.ArrayList<InteractionProvider.Field>();
             if (awaiting()) {
                 for (int i = 0; i < prompts.size(); i++) {
-                    fields.add(new InteractionProvider.Field("field-" + i, prompts.get(i), !isHostKeyMethod(method)));
+                    fields.add(new InteractionProvider.Field("field-" + i, prompts.get(i), !isHostKeyMethod(method) && !IniCommandGate.APPROVAL.equals(method)));
                 }
             }
             var retention = new java.util.ArrayList<InteractionProvider.Retention>();

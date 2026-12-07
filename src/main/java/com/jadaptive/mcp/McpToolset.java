@@ -123,10 +123,10 @@ final class McpToolset {
                 {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
-                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, exchange.sessionId())));
+                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, exchange.sessionId(), toolGate)));
         for (String operation : List.of("status", "complete", "cancel")) {
             spec.toolCall(tool("ssh_auth_" + operation,
-                    "Check or resume an SSH authentication request after the user responds in their terminal.",
+                    "Check or resume an SSH authentication or policy approval request after the user responds in the indicated browser or terminal.",
                     """
                     {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"type":"string"}}}
                     """),
@@ -382,14 +382,15 @@ final class McpToolset {
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> closeResult("sftpfile", registry.closeSftpFile(stringArg(args, "sftpFileHandle", true)))));
 
-        if (authentication == null && !scoped && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
+        if ((authentication == null || toolGate instanceof IniCommandGate) && !scoped
+                && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
             spec.toolCall(tool("tunnel_open_local", "Open a local tunnel and return a handle.",
                     """
                     {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
                     """),
                     (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> tunnelOpenLocal(args, registry)));
 
-            spec.toolCall(tool("tunnel_open_remote", "Open a remote tunnel and return a handle.",
+            if (!(toolGate instanceof IniCommandGate)) spec.toolCall(tool("tunnel_open_remote", "Open a remote tunnel and return a handle.",
                     """
                     {"type":"object","required":["sshHandle","bindAddress","bindPort","destinationAddress","destinationPort"],"properties":{"sshHandle":{"type":"string"},"protocol":{"type":"string","enum":["tcp","unix"],"default":"tcp"},"bindAddress":{"type":"string"},"bindPort":{"type":"integer"},"destinationAddress":{"type":"string"},"destinationPort":{"type":"integer"},"bindPath":{"type":"string"},"destinationPath":{"type":"string"}}}
                     """),
@@ -445,7 +446,7 @@ final class McpToolset {
     }
     
     private static McpSchema.CallToolResult sshConnect(Map<String, Object> args, HandleRegistry registry,
-            SshTeamService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner) {
+            SshTeamService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner, ToolGate toolGate) {
         try {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
@@ -463,6 +464,9 @@ final class McpToolset {
             if (gate != null && target == null) return error("SSH connection denied by node policy");
             String destination = target == null ? host : target.host();
             int destinationPort = target == null ? port : target.port();
+            if (toolGate instanceof IniCommandGate policy && !policy.allowsDestination(username, destination, destinationPort)) {
+                return error("SSH destination has no applicable command policy rules.");
+            }
             var builder = SshClientBuilder.create().withTarget(destination, destinationPort)
                     .withUsername(username).withConnectTimeout(Duration.ofMillis(timeout));
             if (gate == null) builder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
@@ -1307,7 +1311,7 @@ final class McpToolset {
                     .withClient(ssh.get())
                     .withRemotePath(remotePath)
                     .build();
-            String handle = registry.registerSftp(sftp);
+            String handle = registry.registerSftp(sftp, sshHandle);
             return ok(Map.of("sftpHandle", handle, "sshHandle", sshHandle, "remotePath", remotePath));
         }
         catch (Exception e) {
@@ -1833,9 +1837,17 @@ final class McpToolset {
                     return error(violation.get());
                 }
             }
-            Optional<String> verificationMessage = toolGate.verify(gatedTool.get(), args,
-                    registry.executionContext(args));
+            var context = registry.executionContext(args);
+            if (toolGate instanceof IniCommandGate policy && (toolName.startsWith("sftp_")
+                    || toolName.startsWith("tunnel_"))) {
+                return runPolicyResource(policy, registry, owner, toolName, args, context, executor);
+            }
+            Optional<String> verificationMessage = toolGate.verify(gatedTool.get(), args, context);
             if (verificationMessage.isPresent()) {
+                if (toolGate instanceof IniCommandGate policy) {
+                    return requestPolicyApproval(policy, registry, owner, toolName, args, context.orElseThrow(), executor,
+                            IniCommandGate.commandApproval(IniCommandGate.command(toolName, args)));
+                }
                 return confirmationRequired(verificationMessage.get(), gatedTool.get(), args);
             }
             java.time.Instant startedAt = java.time.Instant.now();
@@ -1858,6 +1870,129 @@ final class McpToolset {
         }
         catch (ToolPermissionDenied e) {
             return error(defaultString(e.getMessage(), "Permission denied for tool: " + toolName));
+        }
+    }
+
+    private static McpSchema.CallToolResult runPolicyResource(IniCommandGate policy, HandleRegistry registry,
+            String owner, String name, Map<String, Object> args, Optional<ExecutionContext> execution, ToolExecutor executor) {
+        if (Set.of("sftp_close", "sftp_file_close", "sftp_file_read", "tunnel_close").contains(name)) {
+            return registry.inSession(owner, () -> executor.execute(args));
+        }
+        if (execution.isEmpty()) return error("A valid SSH or SFTP handle is required.");
+        var context = execution.get();
+        try {
+            var checked = new LinkedHashMap<>(args);
+            IniCommandGate.Approval request;
+            if (name.equals("tunnel_open_local")) {
+                String destination = stringArg(args, "destinationAddress", true);
+                String target = destination + ":" + intArg(args, "destinationPort", 0);
+                IniCommandGate.validateTunnel(target, false);
+                String bind = defaultString(stringArg(args, "bindAddress", false), "127.0.0.1");
+                if (!Set.of("127.0.0.1", "::1").contains(bind)
+                        || !"tcp".equalsIgnoreCase(defaultString(stringArg(args, "protocol", false), "tcp"))) {
+                    return error("Command policy allows only loopback TCP listeners.");
+                }
+                checked.put("bindAddress", bind);
+                request = new IniCommandGate.Approval("tunnel", target, destination + ":*");
+            } else if (Set.of("sftp_open", "sftp_ls", "sftp_cd", "sftp_pwd", "sftp_stat", "sftp_file_open").contains(name)) {
+                if (name.equals("sftp_file_open") && List.of("write", "create", "truncate", "append").stream()
+                        .anyMatch(key -> boolArg(args, key, false))) {
+                    return error("SFTP command policy provides read-only access.");
+                }
+                String canonical = resolvePolicySftpPath(registry, name, args, context);
+                IniCommandGate.validatePath(canonical, false);
+                checked.put(name.equals("sftp_open") ? "remotePath" : "path", canonical);
+                int slash = canonical.lastIndexOf('/');
+                String subtree = (Set.of("sftp_open", "sftp_ls", "sftp_cd", "sftp_pwd").contains(name)
+                        ? canonical.equals("/") ? "" : canonical : canonical.substring(0, slash)) + "/*";
+                request = new IniCommandGate.Approval("allow_sftp_path", canonical, subtree);
+            } else {
+                return error("Denied by command policy.");
+            }
+            var validated = java.util.Collections.unmodifiableMap(checked);
+            if (policy.needsResourceApproval(context, request)) {
+                return requestPolicyApproval(policy, registry, owner, name, validated, context, executor, request);
+            }
+            return registry.inSession(owner, () -> executor.execute(validated));
+        } catch (ToolPermissionDenied denied) {
+            return error(denied.getMessage());
+        } catch (Exception failure) {
+            return error("Could not validate the resource against command policy.");
+        }
+    }
+
+    private static String resolvePolicySftpPath(HandleRegistry registry, String name,
+            Map<String, Object> args, ExecutionContext context) throws Exception {
+        if (name.equals("sftp_open")) {
+            var ssh = registry.ssh(context.sshHandle()).orElseThrow();
+            try (var client = SftpClient.SftpClientBuilder.create().withClient(ssh).build()) {
+                return client.getSubsystemChannel().getAbsolutePath(
+                        defaultString(stringArg(args, "remotePath", false), "/"));
+            }
+        }
+        var client = registry.sftp(stringArg(args, "sftpHandle", true)).orElseThrow();
+        String path = name.equals("sftp_pwd") ? client.pwd() : defaultString(stringArg(args, "path", false), ".");
+        String absolute = path.startsWith("/") ? path : client.pwd() + "/" + path;
+        return client.getSubsystemChannel().getAbsolutePath(absolute);
+    }
+
+    private static McpSchema.CallToolResult requestPolicyApproval(IniCommandGate policy, HandleRegistry registry,
+            String owner, String name, Map<String, Object> args, ExecutionContext context, ToolExecutor executor,
+            IniCommandGate.Approval approval) {
+        var broker = policy.broker();
+        var ssh = registry.ssh(context.sshHandle()).orElse(null);
+        if (broker == null || ssh == null || owner == null) return error("A trusted interaction provider is required.");
+        try {
+            var request = broker.startShellWithResult(owner, context.targetHost(), context.targetPort(), context.identity(),
+                    ssh.getConnection().getHostKey().getFingerprint(), null, interaction -> {
+                String instruction = "Approve " + name + ": " + approval.value()
+                        + ". Broader rule: " + approval.directive() + " = " + approval.wildcard()
+                        + (context.privilegeChain().isEmpty() ? "" : " via " + String.join(" / ", context.privilegeChain()));
+                boolean approved = false;
+                while (!approved) {
+                    var answer = interaction.request(IniCommandGate.APPROVAL, List.of(instruction,
+                            "Edited allow rule for this destination (used only with Edit)"));
+                    if ("reject".equals(answer.getFirst())) throw new IllegalArgumentException("Command rejected");
+                    try {
+                        approved = policy.approve(context, approval, answer);
+                    } catch (IllegalArgumentException invalid) {
+                        if (!"edit".equals(answer.getFirst())) throw invalid;
+                    }
+                    if (!approved) instruction = "Rule must match the pending command. " + instruction;
+                }
+                return ignored -> {
+                    java.util.function.Supplier<McpSchema.CallToolResult> operation = () -> {
+                        if (!registry.handlesBelongTo(args, owner)
+                                || registry.executionContext(args).filter(context::equals).isEmpty()) {
+                            return error("The approved command's SSH session has changed.");
+                        }
+                        if (approval.directive().equals("allow_sftp_path")) {
+                            try {
+                                if (!resolvePolicySftpPath(registry, name, args, context).equals(approval.value())) {
+                                    return error("The approved SFTP path has changed.");
+                                }
+                            } catch (Exception failure) {
+                                return error("The approved SFTP path is unavailable.");
+                            }
+                        }
+                        return registry.inSession(owner, () -> executor.execute(args));
+                    };
+                    var result = registry.terminalHandle(args) == null ? operation.get()
+                            : registry.useTerminal(args, operation, () -> error("The approved terminal is unavailable."));
+                    Map<String, Object> completion = new LinkedHashMap<>();
+                    completion.put("commandFailed", Boolean.TRUE.equals(result.isError()));
+                    completion.put("commandResult", result.structuredContent() != null ? result.structuredContent()
+                            : result.content().stream().filter(McpSchema.TextContent.class::isInstance)
+                                    .map(McpSchema.TextContent.class::cast).map(McpSchema.TextContent::text).toList());
+                    return completion;
+                };
+            });
+            return ok(request.initial());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return error("Command approval was interrupted.");
+        } catch (Exception unavailable) {
+            return error("Command approval is unavailable.");
         }
     }
 

@@ -202,8 +202,16 @@ public final class HandleRegistry implements Closeable {
         return closeExpectShellOnly(handle);
     }
 
+    private final ConcurrentMap<String, String> sftpSshOwners = new ConcurrentHashMap<>();
+
     String registerSftp(SftpClient client) {
-        return put(sftpClients, client, "sftp");
+        return registerSftp(client, null);
+    }
+
+    String registerSftp(SftpClient client, String sshHandle) {
+        String id = put(sftpClients, client, "sftp");
+        if (sshHandle != null) sftpSshOwners.put(id, sshHandle);
+        return id;
     }
 
     String registerSftpFile(SftpHandle handle) {
@@ -237,6 +245,8 @@ public final class HandleRegistry implements Closeable {
         if (process != null) expectShellHandle = process.shellHandle;
         String shellHandle = handleArg(args, "shellHandle");
         String sshHandle = handleArg(args, "sshHandle");
+        String sftpHandle = handleArg(args, "sftpHandle");
+        if (sftpHandle != null) sshHandle = sftpSshOwners.get(sftpHandle);
 
         String sessionId;
         boolean persistent;
@@ -372,6 +382,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     boolean closeSftp(String id) {
+        sftpSshOwners.remove(id);
         return closeAndRemove(sftpClients, id);
     }
 

@@ -140,7 +140,18 @@ final class LocalBrowserInteraction implements AutoCloseable {
                 .append("</dd></dl><form method=\"post\" autocomplete=\"off\">")
                 .append("<input type=\"hidden\" name=\"challenge\" value=\"")
                 .append(escape(request.challengeId())).append("\">");
-        if (!choices.isEmpty()) {
+        if (IniCommandGate.APPROVAL.equals(request.method())) {
+            html.append("<p>").append(escape(request.fields().getFirst().label())).append("</p>")
+                    .append("<p><label>").append(escape(request.fields().get(1).label()))
+                    .append("<br><input name=\"field-1\"></label></p>")
+                    .append("""
+                            <button name="field-0" value="once">Allow once</button>
+                            <button name="field-0" value="exact">Save exact rule</button>
+                            <button name="field-0" value="any">Save broader rule shown above</button>
+                            <button name="field-0" value="edit">Save edited rule</button>
+                            <button name="field-0" value="reject">Reject</button>
+                            """);
+        } else if (!choices.isEmpty()) {
             html.append("<p>Compare this fingerprint with one obtained independently before accepting.</p>");
             for (var choice : choices) {
                 var label = switch (choice) {

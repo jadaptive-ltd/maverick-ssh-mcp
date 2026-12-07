@@ -105,6 +105,7 @@ public final class McpRuntime implements AutoCloseable {
             broker.setInteractionProvider(provider);
             authManagement = provider.start(broker.providerRequests());
             authentication = broker;
+            if (toolGate instanceof IniCommandGate commandGate) commandGate.setBroker(broker);
         } catch (IOException | RuntimeException | java.util.ServiceConfigurationError exception) {
             broker.close();
             throw exception;

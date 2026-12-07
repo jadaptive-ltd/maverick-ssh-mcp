@@ -56,6 +56,13 @@ public class MaverickMcpApplication implements Callable<Integer> {
     @Option(names = "--destructive-policy", defaultValue = "prompt", description = "Delete-operation tool gate policy: prompt|allow")
     private String destructivePolicy;
 
+    @Option(names = "--command-policy-mode", defaultValue = "open",
+            description = "Command policy mode: open, interactive, or strict")
+    private IniCommandGate.Mode commandPolicyMode;
+
+    @Option(names = "--command-policy", description = "Path to the SSH command policy INI file")
+    private Path commandPolicyFile;
+
     @Option(names = "--debug-requests", defaultValue = "false", description = "Log MCP tool requests to stderr")
     private boolean debugRequests;
 
@@ -81,7 +88,6 @@ public class MaverickMcpApplication implements Callable<Integer> {
 
     @Override
     public Integer call() throws Exception {
-        ToolGate toolGate = SimpleToolGate.fromCli(destructivePolicy);
         Mode runtimeMode = mode == ModeOption.http ? Mode.HTTP : Mode.STDIO;
         boolean requestDebugEnabled = debugRequests || isTrue(System.getenv("MCP_DEBUG_REQUESTS"));
         boolean updateChecksEnabled = updateCheck != null
@@ -96,6 +102,10 @@ public class MaverickMcpApplication implements Callable<Integer> {
         }
 
         Path persistentDirectory = persistentDirectory();
+        ToolGate toolGate = commandPolicyMode == IniCommandGate.Mode.open
+                ? SimpleToolGate.fromCli(destructivePolicy)
+                : new IniCommandGate(commandPolicyMode, commandPolicyFile == null
+                        ? persistentDirectory.resolve("command-policy.ini") : commandPolicyFile);
         var sshTeamService = new SshTeamService(SshTeamDeviceStore.forPath(persistentDirectory));
         Path oauthDirectory = oauthStateDirectory != null ? oauthStateDirectory
                 : McpStorage.oauthDirectory(persistentDirectory);

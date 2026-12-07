@@ -116,8 +116,14 @@ public final class MaverickAuth {
             for (JsonNode field : request.path("fields")) {
                 if (!field.path("masked").asBoolean(true)) {
                     String label = field.path("label").asText();
-                    var choices = SshAuthenticationBroker.hostKeyChoices(request.path("authenticationMethod").asText());
-                    String value = choices.isEmpty() ? terminal.readLine("%s: ", label)
+                    String method = request.path("authenticationMethod").asText();
+                    var choices = IniCommandGate.APPROVAL.equals(method)
+                            && field.path("id").asText().equals("field-0")
+                            ? IniCommandGate.ACTIONS : SshAuthenticationBroker.hostKeyChoices(method);
+                    boolean skipRule = IniCommandGate.APPROVAL.equals(method)
+                            && field.path("id").asText().equals("field-1")
+                            && !answers.path("field-0").asText().equals("edit");
+                    String value = skipRule ? "" : choices.isEmpty() ? terminal.readLine("%s: ", label)
                             : readChoice(terminal, label, choices, null);
                     if (value == null) {
                         call(selected.instance(), path + "/cancel", "{}");
