@@ -2,6 +2,7 @@ package com.jadaptive.mcp;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -83,7 +84,7 @@ public final class McpStorage {
             try {
                 Files.move(legacy, current, StandardCopyOption.ATOMIC_MOVE);
                 return;
-            } catch (java.nio.file.AtomicMoveNotSupportedException | java.nio.file.FileAlreadyExistsException ignored) {
+            } catch (java.nio.file.AtomicMoveNotSupportedException | AccessDeniedException | java.nio.file.FileAlreadyExistsException ignored) {
                 // The filesystem cannot replace the destination directory atomically.
             }
         }
