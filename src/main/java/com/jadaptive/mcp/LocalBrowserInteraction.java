@@ -135,7 +135,6 @@ final class LocalBrowserInteraction implements AutoCloseable {
         var html = new StringBuilder("<dl><dt>Destination</dt><dd>")
                 .append(escape(request.host())).append(" (port ").append(request.port()).append(")")
                 .append("</dd><dt>Username</dt><dd>").append(escape(request.username()))
-                .append("</dd><dt>Method</dt><dd>").append(escape(request.method()))
                 .append("</dd><dt>Host key fingerprint</dt><dd>").append(escape(request.hostFingerprint()))
                 .append("</dd></dl><form method=\"post\" autocomplete=\"off\">")
                 .append("<input type=\"hidden\" name=\"challenge\" value=\"")
@@ -183,7 +182,9 @@ final class LocalBrowserInteraction implements AutoCloseable {
             }
             html.append("<button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
         }
-        page(tx, Status.OK, html.append("</form>").toString(), false);
+        var heading = !choices.isEmpty() ? "Host Key Verification"
+                : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "SSH Authentication";
+        page(tx, Status.OK, html.append("</form>").toString(), false, heading);
     }
 
     private static String escape(String text) {
@@ -201,19 +202,38 @@ final class LocalBrowserInteraction implements AutoCloseable {
     }
 
     private static void page(Transaction tx, Status status, String body, boolean refresh) {
+        page(tx, status, body, refresh, "SSH Authentication");
+    }
+
+    private static void page(Transaction tx, Status status, String body, boolean refresh, String heading) {
         headers(tx);
         tx.responseCode(status).response("text/html; charset=utf-8", """
                 <!doctype html><html lang="en"><head><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>Maverick SSH authentication</title>
+                <title>""" + heading + """
+                </title>
                 <style>
-                    :root { color-scheme: light dark; font: 1rem system-ui; }
-                    main { max-width: 40rem; margin: 4rem auto; padding: 0 1rem; overflow-wrap: anywhere; }
-                    dt { font-weight: 600; } dd { margin: 0 0 .75rem; }
-                    input, select, button { font: inherit; padding: .4rem; }
+                    :root { color-scheme: dark; font: 1rem/1.5 system-ui; background: #000; color: #f3f5f5; }
+                    body { margin: 0; }
+                    main { max-width: 36rem; margin: 0 auto; padding: 1.5rem; overflow-wrap: anywhere; }
+                    h1 { margin: 0 0 1rem; font-size: 1.5rem; line-height: 1.25; }
+                    dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1rem; }
+                    dt { color: #b5c2c2; } dd { margin: 0; }
+                    input, select, button { box-sizing: border-box; max-width: 100%; font: inherit;
+                        padding: .45rem .7rem; border: 1px solid #596867; border-radius: .35rem; }
+                    input, select { background: #151c1c; color: inherit; }
+                    button { background: #64e5c7; color: #08251f; border-color: transparent;
+                        font-weight: 600; cursor: pointer; margin: 0 .25rem .3rem 0; }
+                    button[value="reject"], button[value="cancel"] {
+                        background: #151c1c; color: #f3f5f5; border-color: #596867; }
+                    :focus-visible { outline: 2px solid #64e5c7; outline-offset: 3px; }
+                    @media (max-width: 30rem) {
+                        dl { display: block; }
+                        dd { margin-bottom: .5rem; }
+                    }
                 </style>
                 """ + (refresh ? "<meta http-equiv=\"refresh\" content=\"2\">" : "")
-                + "</head><body><main><h1>Maverick SSH authentication</h1>"
+                + "</head><body><main><h1>" + heading + "</h1>"
                 + body + "</main></body></html>");
     }
 
