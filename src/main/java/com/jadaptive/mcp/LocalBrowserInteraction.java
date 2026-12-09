@@ -132,17 +132,19 @@ final class LocalBrowserInteraction implements AutoCloseable {
 
     private static void form(Transaction tx, InteractionProvider.Challenge request) {
         var choices = SshAuthenticationBroker.hostKeyChoices(request.method());
-        var html = new StringBuilder("<dl><dt>Destination</dt><dd>")
-                .append(escape(request.host())).append(" (port ").append(request.port()).append(")")
-                .append("</dd><dt>Username</dt><dd>").append(escape(request.username()))
-                .append("</dd><dt>Host key fingerprint</dt><dd>").append(escape(request.hostFingerprint()))
-                .append("</dd></dl><form method=\"post\" autocomplete=\"off\">")
+        var html = new StringBuilder("<form method=\"post\" autocomplete=\"off\">")
                 .append("<input type=\"hidden\" name=\"challenge\" value=\"")
-                .append(escape(request.challengeId())).append("\">");
+                .append(escape(request.challengeId())).append("\">")
+                .append("<table role=\"presentation\"><tbody><tr><td>Destination</td><td>")
+                .append(escape(request.host())).append(" (port ").append(request.port()).append(")")
+                .append("</td></tr><tr><td>Username</td><td>").append(escape(request.username()))
+                .append("</td></tr><tr><td>Host key fingerprint</td><td>").append(escape(request.hostFingerprint()))
+                .append("</td></tr>");
         if (IniCommandGate.APPROVAL.equals(request.method())) {
-            html.append("<p>").append(escape(request.fields().getFirst().label())).append("</p>")
-                    .append("<p><label>").append(escape(request.fields().get(1).label()))
-                    .append("<br><input name=\"field-1\"></label></p>")
+            html.append("<tr><td colspan=\"2\">").append(escape(request.fields().getFirst().label()))
+                    .append("</td></tr><tr><td><label for=\"field-1\">")
+                    .append(escape(request.fields().get(1).label()))
+                    .append("</label></td><td><input id=\"field-1\" name=\"field-1\"></td></tr></tbody></table>")
                     .append("""
                             <button name="field-0" value="once">Allow once</button>
                             <button name="field-0" value="exact">Save exact rule</button>
@@ -151,7 +153,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
                             <button name="field-0" value="reject">Reject</button>
                             """);
         } else if (!choices.isEmpty()) {
-            html.append("<p>Compare this fingerprint with one obtained independently before accepting.</p>");
+            html.append("</tbody></table><p>Compare this fingerprint with one obtained independently before accepting.</p>");
             for (var choice : choices) {
                 var label = switch (choice) {
                     case "trust" -> "Trust and save";
@@ -163,12 +165,15 @@ final class LocalBrowserInteraction implements AutoCloseable {
             }
         } else {
             for (var field : request.fields()) {
-                html.append("<p><label>").append(escape(field.label())).append("<br><input type=\"")
-                        .append(field.masked() ? "password" : "text").append("\" name=\"")
-                        .append(escape(field.id())).append("\" autocomplete=\"off\"></label></p>");
+                var id = escape(field.id());
+                html.append("<tr><td><label for=\"").append(id).append("\">").append(escape(field.label()))
+                        .append("</label></td><td><input type=\"")
+                        .append(field.masked() ? "password" : "text").append("\" id=\"").append(id)
+                        .append("\" name=\"").append(id).append("\" autocomplete=\"off\"></td></tr>");
             }
             if (request.retentionOptions().size() > 1) {
-                html.append("<p><label>Keep credential <select name=\"retention\">");
+                html.append("<tr><td><label for=\"retention\">Keep credential</label></td>")
+                        .append("<td><select id=\"retention\" name=\"retention\">");
                 for (var option : request.retentionOptions()) {
                     var label = switch (option) {
                         case ONCE -> "Use once";
@@ -178,9 +183,9 @@ final class LocalBrowserInteraction implements AutoCloseable {
                     html.append("<option value=\"").append(option.name()).append("\">")
                             .append(label).append("</option>");
                 }
-                html.append("</select></label></p>");
+                html.append("</select></td></tr>");
             }
-            html.append("<button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
+            html.append("</tbody></table><button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
         }
         var heading = !choices.isEmpty() ? "Host Key Verification"
                 : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "SSH Authentication";
@@ -217,8 +222,9 @@ final class LocalBrowserInteraction implements AutoCloseable {
                     body { margin: 0; }
                     main { max-width: 36rem; margin: 0 auto; padding: 1.5rem; overflow-wrap: anywhere; }
                     h1 { margin: 0 0 1rem; font-size: 1.5rem; line-height: 1.25; }
-                    dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1rem; }
-                    dt { color: #b5c2c2; } dd { margin: 0; }
+                    table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 1rem; }
+                    td { padding: .3rem 0; vertical-align: middle; }
+                    td:first-child:not([colspan]) { width: 10rem; padding-right: 1rem; color: #b5c2c2; }
                     input, select, button { box-sizing: border-box; max-width: 100%; font: inherit;
                         padding: .45rem .7rem; border: 1px solid #596867; border-radius: .35rem; }
                     input, select { background: #151c1c; color: inherit; }
@@ -228,8 +234,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
                         background: #151c1c; color: #f3f5f5; border-color: #596867; }
                     :focus-visible { outline: 2px solid #64e5c7; outline-offset: 3px; }
                     @media (max-width: 30rem) {
-                        dl { display: block; }
-                        dd { margin-bottom: .5rem; }
+                        td:first-child:not([colspan]) { width: 34%; padding-right: .7rem; }
                     }
                 </style>
                 """ + (refresh ? "<meta http-equiv=\"refresh\" content=\"2\">" : "")

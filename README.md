@@ -158,7 +158,7 @@ docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 
 After responding, tell the client to continue. It resumes with `ssh_auth_complete`; the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
 
-![Local browser prompt to verify and save a new SSH host key](docs/images/host-key-verification.png)
+![Local browser prompt to verify and save a new SSH host key](docs/images/browser-host-key-verification.png)
 
 ![Local SSH authentication prompt showing the destination, host-key fingerprint and retention choice](docs/images/browser-password.png)
 
