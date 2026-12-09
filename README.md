@@ -6,13 +6,15 @@ Give an AI client useful SSH access without putting SSH passwords, private keys,
 
 Use a persistent connection when an investigation needs several commands in the same shell, with retained working directory and environment. Use `ssh_exec` for a one-off stateless command; each call starts a fresh SSH exec request and does not retain shell state.
 
-Maverick SSH MCP is standalone software. A hosted subscription is not required. SSH Teams is an optional integration for deployments that use it.
+Use your existing SSH authentication methods, or use [ephemeral SSH certificates](#ephemeral-ssh-certificates) for short-lived access with centrally managed policies. Both options are available without a hosted subscription.
 
 ## Quick start
 
 Choose **stdio** when your AI client starts the server as a local process. Choose **streamable HTTP** when you want a separately managed server, including Docker. Stdio is the simplest default for a desktop client.
 
 ### 1. Install
+
+Install Maverick SSH MCP on its own to connect using your existing SSH authentication. If you want short-lived access, follow the [ephemeral SSH certificates](#ephemeral-ssh-certificates) setup after installing Maverick.
 
 | Platform | Supported installer or package |
 | --- | --- |
@@ -96,7 +98,7 @@ docker run --rm \
   jadaptive/maverick-ssh-mcp:latest
 ```
 
-The named volume persists SSH Teams enrolment, OAuth client registrations, and supported saved credentials at the current `/root/.maverick-ssh-mcp` state path. OAuth authorization codes and issued access tokens remain in memory and expire with the process.
+The named volume persists optional certificate authentication enrolment, OAuth client registrations, and supported saved credentials at the current `/root/.maverick-ssh-mcp` state path. OAuth authorization codes and issued access tokens remain in memory and expire with the process.
 
 Do **not** publish port 7693 directly to the internet. The loopback binding above is for a client on the same machine. For remote use, terminate TLS at a trusted reverse proxy and configure the public origin with `MCP_OAUTH_ISSUER`.
 
@@ -170,7 +172,7 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 | One-off commands | `ssh_exec` runs a stateless SSH exec request; shell state and working-directory changes do not carry to the next call |
 | Persistent shell | `shell_open`, `shell_status`, `shell_close`, `shell_exec`, `shell_execute_and_output`, password-prompt and child-shell flows, plus process read/write/status/cancel tools |
 | SFTP | Open/close a session; inspect and change directories; list/stat; create/remove/rename/link/chmod/chown; random-access file open/read/write/close |
-| SSH Teams | `sshteam_register`, `sshteam_status`, `sshteam_register_poll`, and `sshteam_revoke_device` in unscoped runtimes with an SSH Teams deployment |
+| Ephemeral SSH certificates | `sshteam_register`, `sshteam_status`, `sshteam_register_poll`, and `sshteam_revoke_device` in unscoped runtimes connected to [SSH Teams](https://jadaptive.com/sshteam) |
 | Version | `get_version` reports installed and cached available versions |
 | Tunnels | `tunnel_open_local`, `tunnel_open_remote`, and `tunnel_close` are conditional. The standard open-policy launcher does not expose them while local authentication management is enabled; policy-managed or specially embedded runtimes may register a reduced local-tunnel set |
 | SCP and raw sockets | `scp_copy_to`, `scp_copy_from`, and `socket_*` exist for unrestricted embedded runtimes that allow unmanaged local I/O; they are not registered by the standard authenticated launcher |
@@ -178,6 +180,18 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 An MCP handle registry resource is available at `mcp://maverick/handles`.
 
 ExpectShell methods in `StandardGatedTool` are retained for compatibility, but the current `McpToolset` does not register `expect_*` tools. Older tool names or counts should not be used as current capability claims.
+
+### Ephemeral SSH Certificates
+
+Give AI access to your infrastructure without relying on long-lived SSH keys.
+
+Maverick SSH MCP integrates with [SSH Teams](https://jadaptive.com/sshteam), Jadaptive's SSH identity and access management platform, to authenticate using short-lived SSH certificates. Centrally manage SSH identities, access policies, and certificate issuance without distributing permanent SSH keys.
+
+The free, self-hosted Community Edition Docker appliance lets you use this capability within your own infrastructure. No purchase or hosted subscription is required.
+
+Certificate authentication is optional. Maverick SSH MCP also supports your existing SSH authentication methods.
+
+To get started, follow the [Docker appliance installation instructions](https://docs.jadaptive.com/SSH%20Teams/02-install-with-docker/), then [register Maverick SSH MCP for certificate authentication](https://docs.jadaptive.com/Maverick%20SSH%20MCP/ssh-teams-integration/).
 
 ## Where the trust sits
 
@@ -188,9 +202,18 @@ ExpectShell methods in `StandardGatedTool` are retained for compatibility, but t
 - **Optional command policy:** the default launcher uses `open` policy with a confirmation requirement for directly registered delete operations. `strict` and `interactive` policies can constrain SSH destinations, commands, read-only SFTP paths, and permitted local tunnels. A shell command can still change data, and policy metadata or MCP annotations are not a substitute for remote account permissions.
 - **MCP metadata:** current tools publish names, descriptions, and input schemas. They do not publish safety annotations, and any client-provided annotation must not be treated as enforcement.
 - **HTTP access:** streamable HTTP supports direct bearer tokens with built-in OAuth, or managed named tokens scoped to configured SSH server/account grants. Managed HTTP access is the default when `MCP_TOKEN` is unset. Use TLS and controlled network exposure for anything beyond loopback.
-- **SSH Teams:** optional certificate-based authentication and device registration are separate from standalone SSH-agent, key, password, and keyboard-interactive authentication. No SSH Teams account is required for local standalone use.
+- **Short-lived access:** if you enable [ephemeral SSH certificates](#ephemeral-ssh-certificates), the certificate authority issues certificates according to your access policies. SSH-agent, key, password, and keyboard-interactive authentication remain available for standalone use.
 
 See the [operational reference](docs/REFERENCE.md) for authentication methods, command policy, credential storage, managed HTTP access, persistence, and update-check controls.
+
+## Tutorials, Articles and Practical Examples
+
+[The Workshop](https://leepainter.com/) is the personal blog of Lee Painter, founder of Jadaptive. It covers practical experiences with SSH, AI-assisted software engineering, and infrastructure management. These articles show how to use Maverick SSH MCP in day-to-day work and explore where SSH access fits into wider engineering workflows.
+
+- [Giving GitHub Copilot SSH Access to Remote Development Environments](https://leepainter.com/giving-github-copilot-ssh-access-to-remote-development-environments/)
+- [Your AI Doesn't Need Your SSH Password](https://leepainter.com/your-ai-doesnt-need-your-ssh-password/)
+- [From Coding to DevOps: Building the Bridge to Agentic Engineering](https://leepainter.com/from-coding-to-devops-building-the-bridge-to-agentic-engineering/)
+- [Did AI Just Kill DevOps?](https://leepainter.com/did-ai-just-kill-devops/)
 
 ## Documentation and support
 
