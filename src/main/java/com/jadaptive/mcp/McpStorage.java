@@ -6,10 +6,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Map;
 
 /** Resolves product state while preserving configured component paths and legacy mounts. */
 public final class McpStorage {
+    private static final String MIGRATION_MARKER = ".legacy-state-migrated";
+
     private McpStorage() {}
 
     public static Path persistentDirectory() {
@@ -45,14 +48,20 @@ public final class McpStorage {
             if (within(path, legacy)) return legacy;
         }
         if (Files.isSymbolicLink(legacy)) return legacy;
+        boolean currentExists = Files.exists(current, LinkOption.NOFOLLOW_LINKS);
+        if (currentExists && Files.isSameFile(legacy, current)) return current;
         boolean hasLegacyData = hasEntries(legacy);
-        boolean hasNewData = hasEntries(current);
+        if (currentExists && completedMigration(legacy, current)) return current;
+        boolean hasNewData = currentExists && hasEntries(current, isMount(current));
         if (hasLegacyData && hasNewData) {
-            throw new IOException("Both state directories contain data. Set MAVERICK_MCP_STATE_DIR to select one.");
+            throw new IOException("Both state directories contain data: " + legacy + " and "
+                    + current + ". Set MAVERICK_MCP_STATE_DIR to select one.");
         }
-        if (hasNewData) return current;
+        if (currentExists) {
+            if (hasLegacyData) migrateIntoExistingDirectory(legacy, current);
+            return current;
+        }
         if (isMount(legacy)) return legacy;
-        if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) return hasLegacyData ? legacy : current;
         try {
             return Files.move(legacy, current, StandardCopyOption.ATOMIC_MOVE);
         } catch (java.nio.file.NoSuchFileException exception) {
@@ -60,6 +69,47 @@ public final class McpStorage {
             throw exception;
         } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
             return legacy;
+        }
+    }
+
+    private static boolean completedMigration(Path legacy, Path current) throws IOException {
+        Path marker = current.resolve(MIGRATION_MARKER);
+        return Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)
+                && Files.readString(marker).equals(legacy.toRealPath().toString());
+    }
+
+    private static void migrateIntoExistingDirectory(Path legacy, Path current) throws IOException {
+        if (!Files.isSymbolicLink(current) && !isMount(legacy) && !isMount(current)) {
+            try {
+                Files.move(legacy, current, StandardCopyOption.ATOMIC_MOVE);
+                return;
+            } catch (java.nio.file.AtomicMoveNotSupportedException | java.nio.file.FileAlreadyExistsException ignored) {
+                // The filesystem cannot replace the destination directory atomically.
+            }
+        }
+        // Mount points cannot be replaced. Copy without overwriting any destination entry.
+        // Record completion only once all data is present, and retain the source as a backup.
+        Path marker = current.resolve(MIGRATION_MARKER);
+        var copied = new ArrayList<Path>();
+        try (var paths = Files.walk(legacy)) {
+            for (Path source : (Iterable<Path>) paths.skip(1)::iterator) {
+                Path target = current.resolve(legacy.relativize(source));
+                Files.copy(source, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
+                copied.add(target);
+            }
+            Path record = Files.createTempFile(current, ".migration-", ".tmp");
+            copied.add(record);
+            Files.writeString(record, legacy.toRealPath().toString());
+            Files.move(record, marker, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException | UncheckedIOException failure) {
+            for (Path target : copied.reversed()) {
+                try {
+                    Files.deleteIfExists(target);
+                } catch (IOException cleanupFailure) {
+                    failure.addSuppressed(cleanupFailure);
+                }
+            }
+            throw failure;
         }
     }
 
@@ -79,8 +129,19 @@ public final class McpStorage {
 
     private static boolean hasEntries(Path directory) throws IOException {
         if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return false;
+        return hasEntries(directory, false);
+    }
+
+    private static boolean hasEntries(Path directory, boolean mounted) throws IOException {
         try (var children = Files.list(directory)) {
-            return children.findAny().isPresent();
+            for (var entry : (Iterable<Path>) children::iterator) {
+                if (mounted && entry.getFileName().toString().equals("lost+found")
+                        && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) && !hasEntries(entry)) {
+                    continue;
+                }
+                return true;
+            }
+            return false;
         }
     }
 
