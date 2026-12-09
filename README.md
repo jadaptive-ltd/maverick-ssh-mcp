@@ -17,19 +17,13 @@ Choose **stdio** when your AI client starts the server as a local process. Choos
 | Platform | Supported installer or package |
 | --- | --- |
 | macOS | [Apple Silicon `.pkg`](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/MACOS/aarch64/maverick-ssh-mcp.pkg) · [Intel `.pkg`](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/MACOS/amd64/maverick-ssh-mcp.pkg) |
-| Windows | [Windows x64 executable](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/WINDOWS/AMD64/maverick-ssh-mcp.exe). Use its absolute path in your client and run `maverick-ssh-mcp.exe auth` for terminal approvals. |
+| Windows | [Windows x64 executable](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/WINDOWS/AMD64/maverick-ssh-mcp.exe). Add its directory to PATH and run `maverick-ssh-mcp.exe auth` for terminal approvals. |
 | Debian / Ubuntu | Follow the [APT repository setup](https://athene.jadaptive.com/r/debian/jadaptive/), then install `maverick-ssh-mcp` |
 | Red Hat / Rocky / Alma / Fedora | Follow the [RPM repository setup](https://athene.jadaptive.com/r/rpm/jadaptive/), then install `maverick-ssh-mcp` |
 | Linux standalone | [x64](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/LINUX/amd64/maverick-ssh-mcp) · [ARM64](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/LINUX/arm64/maverick-ssh-mcp). Make the binary executable with `chmod +x maverick-ssh-mcp`. |
 | Docker | `docker pull jadaptive/maverick-ssh-mcp:latest` |
 
-Native package and executable locations:
-
-| Platform | MCP server | Authentication companion |
-| --- | --- | --- |
-| Linux DEB / RPM | `/usr/bin/maverick-ssh-mcp` | `maverick-auth` |
-| macOS PKG | `/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-ssh-mcp` (also linked from `/usr/local/bin`) | `/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth` or `maverick-auth` |
-| Windows standalone | Absolute path to the downloaded `maverick-ssh-mcp.exe` | `maverick-ssh-mcp.exe auth` |
+After installation, run `maverick-ssh-mcp --version` in a new terminal. For a standalone download, add its directory to PATH before starting your MCP client.
 
 **Claude Desktop:** [Download the MCP bundle](https://athene.jadaptive.com/r/files/jadaptive/maverick-ssh-mcp/current/ALL/ALL/maverick-ssh-mcp.mcpb) and install it through **Settings → Extensions**. The bundle starts the server over stdio. For terminal authentication, install the matching native companion as well. See [Claude Desktop extension setup](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop) and the [MCPB build notes](MANIFEST-MCPB.md).
 
@@ -86,7 +80,7 @@ Restart the client after installation so it sees any PATH changes.
 
 </details>
 
-If a client cannot resolve the command, replace `"maverick-ssh-mcp"` with the platform-specific absolute path from the table above.
+The examples use the installed command on PATH.
 
 ### 3. Run the Docker HTTP server
 
@@ -147,7 +141,7 @@ Use an explicitly authorised, low-privilege test account. In the AI client, ask:
 
 > Connect to the authorised test host `<lab-host>` on port 22 as `<lab-user>`. Verify the SSH host key with me before trusting it. Then investigate disk usage with read-only commands such as `df -h`, identify the fullest mounted filesystem, and do not change files or configuration. Close the SSH connection when finished.
 
-If Maverick does not already know the host key, connection pauses before credentials are sent. Compare the displayed fingerprint with one obtained independently. On a desktop stdio launch, approve or reject the host key and any credential prompt in the loopback browser page. Otherwise run the command shown by the client, for example:
+If Maverick does not already know the host key, connection pauses before credentials are sent. Compare the displayed fingerprint with one obtained independently. On a desktop stdio launch, host-key verification and password entry use the same local browser authentication flow. Otherwise run the command shown by the client, for example:
 
 ```bash
 maverick-auth requests
@@ -161,6 +155,8 @@ docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 ```
 
 After responding, tell the client to continue. It resumes with `ssh_auth_complete`; the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+
+![Local browser prompt to verify and save a new SSH host key](docs/images/host-key-verification.png)
 
 ![Local SSH authentication prompt showing the destination, host-key fingerprint and retention choice](docs/images/browser-password.png)
 
