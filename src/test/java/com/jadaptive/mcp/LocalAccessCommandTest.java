@@ -49,6 +49,38 @@ class LocalAccessCommandTest {
         assertEquals("[]", cli(state, "accounts"));
     }
 
+    @Test
+    void appliesSameDestinationModeToNamedTokensAndNodeConnections() throws Exception {
+        var store = new FileLocalAccessStore(directory.resolve("policy"));
+        var mode = new java.util.concurrent.atomic.AtomicReference<>(SshDestinationPolicy.OPEN);
+        var accounts = new SshServerAccess(store, mode::get);
+        var tokens = new DirectMcpTokens(store, accounts);
+        var mapper = new tools.jackson.databind.ObjectMapper();
+        accounts.add(mapper.readTree("""
+                {"alias":"local","host":"localhost","username":"deploy"}
+                """));
+        accounts.add(mapper.readTree("""
+                {"alias":"remote","host":"dev.example.test","username":"deploy","port":2222}
+                """));
+        var request = mapper.createObjectNode().put("name", "Desktop").put("days", 1);
+        var grants = request.putArray("grants");
+        accounts.list().forEach(account -> grants.add((String) account.get("id")));
+        var direct = tokens.authenticate(tokens.create(request)).gate();
+
+        for (SshConnectionGate gate : List.of(accounts, direct)) {
+            mode.set(SshDestinationPolicy.OPEN);
+            assertEquals(new SshConnectionGate.Target("other.example.test", 22, null, null, null),
+                    gate.authorize("other.example.test", null, "operator"));
+            mode.set(SshDestinationPolicy.STRICT);
+            assertEquals(2222, gate.authorize("remote", null, "deploy").port());
+            assertThrows(ToolPermissionDenied.class, () -> gate.authorize("remote", 22, "deploy"));
+            assertThrows(ToolPermissionDenied.class, () -> gate.authorize("remote", null, "operator"));
+            mode.set(SshDestinationPolicy.LOCALHOST);
+            assertEquals("127.0.0.1", gate.authorize("local", null, "deploy").host());
+            assertThrows(ToolPermissionDenied.class, () -> gate.authorize("remote", null, "deploy"));
+        }
+    }
+
     private static String cli(Path state, String... options) {
         var args = new ArrayList<>(List.of("--access-state-dir", state.toString(), "access"));
         args.addAll(List.of(options));

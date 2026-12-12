@@ -45,6 +45,11 @@ public class MaverickMcpApplication implements Callable<Integer> {
             description = "Require named direct tokens and SSH account grants in HTTP mode")
     private Boolean managedAccess;
 
+    @Option(names = "--ssh-destination-policy",
+            description = "SSH destinations: open, strict or localhost (default: open; env: MCP_SSH_DESTINATION_POLICY)")
+    private String destinationPolicy;
+    private SshConnectionGate embeddedDestinationGate;
+
     FileLocalAccessStore localAccessStore() throws java.io.IOException {
         String configured = System.getenv("MCP_ACCESS_STATE_DIR");
         Path directory = accessStateDirectory != null ? accessStateDirectory
@@ -75,8 +80,13 @@ public class MaverickMcpApplication implements Callable<Integer> {
             LocalInteractionProvider.runCli(java.util.Arrays.copyOfRange(args, 1, args.length));
             return;
         }
-        int code = new CommandLine(new MaverickMcpApplication()).execute(args);
-        System.exit(code);
+        System.exit(run(args, null));
+    }
+
+    public static int run(String[] args, SshConnectionGate destinationGate) {
+        var application = new MaverickMcpApplication();
+        application.embeddedDestinationGate = destinationGate;
+        return new CommandLine(application).execute(args);
     } 
     
     public final static class Version implements IVersionProvider {
@@ -109,6 +119,13 @@ public class MaverickMcpApplication implements Callable<Integer> {
         var sshTeamService = new SshTeamService(SshTeamDeviceStore.forPath(persistentDirectory));
         Path oauthDirectory = oauthStateDirectory != null ? oauthStateDirectory
                 : McpStorage.oauthDirectory(persistentDirectory);
+        String configuredPolicy = destinationPolicy != null ? destinationPolicy
+                : System.getenv().getOrDefault("MCP_SSH_DESTINATION_POLICY", "open");
+        if (embeddedDestinationGate != null && destinationPolicy != null) {
+            throw new IllegalArgumentException("Set SSH destination policy in the node setup.");
+        }
+        SshDestinationPolicy selected = embeddedDestinationGate == null
+                ? SshDestinationPolicy.parse(configuredPolicy) : null;
         try (McpRuntime runtime = new McpRuntime(
                 sshTeamService,
                 toolGate,
@@ -124,12 +141,16 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 updateChecksEnabled)) {
             runtime.setPersistentStateDirectory(persistentDirectory);
 
-            if (useManagedAccess) {
+            if (embeddedDestinationGate != null) {
+                runtime.setSshConnectionGate(embeddedDestinationGate);
+            } else if (useManagedAccess || selected != SshDestinationPolicy.OPEN) {
                 var store = localAccessStore();
-                var servers = new SshServerAccess(store);
-                var tokens = new DirectMcpTokens(store, servers);
+                var servers = new SshServerAccess(store, () -> selected);
                 runtime.setSshConnectionGate(servers);
-                runtime.setDirectBearerTokens(tokens::authenticate, tokens::active);
+                if (useManagedAccess) {
+                    var tokens = new DirectMcpTokens(store, servers);
+                    runtime.setDirectBearerTokens(tokens::authenticate, tokens::active);
+                }
             }
             runtime.enableLocalAuthentication(java.time.Duration.ofSeconds(Long.parseLong(
                     System.getenv().getOrDefault("MAVERICK_AUTH_TIMEOUT_SECONDS", "300"))));

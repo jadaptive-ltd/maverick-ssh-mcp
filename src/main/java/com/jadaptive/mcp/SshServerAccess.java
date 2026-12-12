@@ -13,12 +13,18 @@ import tools.jackson.databind.node.ArrayNode;
 
 public final class SshServerAccess implements SshConnectionGate {
     private final LocalAccessStore store;
+    private final java.util.function.Supplier<SshDestinationPolicy> policy;
     private String original;
     private final ObjectMapper mapper = new ObjectMapper();
     private SoftwareEncryptionProvider encryption;
 
     public SshServerAccess(LocalAccessStore store) {
+        this(store, () -> SshDestinationPolicy.STRICT);
+    }
+
+    public SshServerAccess(LocalAccessStore store, java.util.function.Supplier<SshDestinationPolicy> policy) {
         this.store = store;
+        this.policy = java.util.Objects.requireNonNull(policy);
     }
 
     public synchronized List<Map<String, Object>> list() {
@@ -90,17 +96,25 @@ public final class SshServerAccess implements SshConnectionGate {
 
     public synchronized Target authorize(String alias, Integer port, String username, java.util.Set<String> grants)
             throws ToolPermissionDenied {
+        SshDestinationPolicy selected = policy.get();
+        if (selected == SshDestinationPolicy.OPEN) {
+            return new Target(alias, port == null ? 22 : port, null, null, null);
+        }
         for (JsonNode entry : entries()) {
             if (grants != null && !grants.contains(grantId(entry))) continue;
             if (!entry.path("alias").asText().equalsIgnoreCase(alias)
                     || !entry.path("username").asText().equals(username)) continue;
             int configuredPort = entry.path("port").asInt();
             if (port != null && port != configuredPort) break;
+            String host = entry.path("host").asText();
+            if (selected == SshDestinationPolicy.LOCALHOST) {
+                host = SshDestinationPolicy.loopbackAddress(host);
+            }
             try {
                 JsonNode credentials = entry.hasNonNull("credentials")
                         ? mapper.readTree(encryption().decrypt(entry.path("credentials").asText()))
                         : mapper.createObjectNode();
-                return new Target(entry.path("host").asText(), configuredPort,
+                return new Target(host, configuredPort,
                         credentials.path("password").asText(null), credentials.path("privateKey").asText(null),
                         credentials.path("passphrase").asText(null));
             } catch (Exception exception) {

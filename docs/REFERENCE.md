@@ -127,10 +127,10 @@ maverick-ssh-mcp access create_token \
   --name Desktop \
   --grant deploy@development
 
-maverick-ssh-mcp --mode http --host 127.0.0.1 --port 7693
+maverick-ssh-mcp --mode http --host 127.0.0.1 --port 7693 --ssh-destination-policy=strict
 ```
 
-Use the printed token as the MCP bearer credential. In `ssh_connect`, use the configured alias as `host` and an allowed username. Repeat `--grant` to permit more `username@alias` pairs. Tokens expire after 90 days by default; set `--days` when creating one. Rotate or revoke them with `access rotate_token` and `access revoke_token`.
+Use the printed token as the MCP bearer credential. In Strict and Localhost modes, `ssh_connect` uses a configured alias as `host` and an approved username. In Open mode, the client supplies the actual host and account. Repeat `--grant` to permit more `username@alias` pairs. Tokens expire after 90 days by default; set `--days` when creating one. Rotate or revoke them with `access rotate_token` and `access revoke_token`.
 
 For an SSH private key, use `--key-file PATH` and optionally `--passphrase`. Passwords and private keys are encrypted locally. `MCP_ACCESS_STATE_DIR` or a global `--access-state-dir PATH` selects the store, which defaults to `~/.maverick-ssh-mcp/access`.
 

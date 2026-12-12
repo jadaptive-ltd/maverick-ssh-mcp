@@ -193,6 +193,20 @@ Certificate authentication is optional. Maverick SSH MCP also supports your exis
 
 To get started, follow the [Docker appliance installation instructions](https://docs.jadaptive.com/SSH%20Teams/02-install-with-docker/), then [register Maverick SSH MCP for certificate authentication](https://docs.jadaptive.com/Maverick%20SSH%20MCP/ssh-teams-integration/).
 
+## SSH destination policy
+
+The default is **Open**. The client supplies the SSH host, port, and username.
+Choose **Strict** to require a configured server alias and account, or
+**Localhost** to allow only configured SSH accounts on loopback. With Docker,
+loopback is inside the container.
+
+Set `--ssh-destination-policy=open|strict|localhost` or
+`MCP_SSH_DESTINATION_POLICY`. The same setting applies to stdio and HTTP.
+In Strict and Localhost, named HTTP tokens also require an account grant.
+Open mode permits any destination for an otherwise authorised MCP client.
+
+[SSH destination policy documentation](https://docs.jadaptive.com/maverick-ssh-mcp/ssh-destination-policy/)
+
 ## Where the trust sits
 
 - **Host identity:** Maverick checks the server key against the MCP process user's `~/.ssh/known_hosts` before sending credentials. A new or changed key requires a local decision; revoked keys cannot be approved.
@@ -201,7 +215,7 @@ To get started, follow the [Docker appliance installation instructions](https://
 - **Conversation boundary:** keeping a credential outside chat does not guarantee that remote secrets cannot be read. Command output, file contents, and directory names may reach the AI provider. Do not expose data the client is not authorised to receive.
 - **Optional command policy:** the default launcher uses `open` policy with a confirmation requirement for directly registered delete operations. `strict` and `interactive` policies can constrain SSH destinations, commands, read-only SFTP paths, and permitted local tunnels. A shell command can still change data, and policy metadata or MCP annotations are not a substitute for remote account permissions.
 - **MCP metadata:** current tools publish names, descriptions, and input schemas. They do not publish safety annotations, and any client-provided annotation must not be treated as enforcement.
-- **HTTP access:** streamable HTTP supports direct bearer tokens with built-in OAuth, or managed named tokens scoped to configured SSH server/account grants. Managed HTTP access is the default when `MCP_TOKEN` is unset. Use TLS and controlled network exposure for anything beyond loopback.
+- **HTTP access:** streamable HTTP supports direct bearer tokens with built-in OAuth, or managed named tokens with account grants in Strict and Localhost modes. Managed HTTP access is the default when `MCP_TOKEN` is unset. Use TLS and controlled network exposure for anything beyond loopback.
 - **Short-lived access:** if you enable [ephemeral SSH certificates](#ephemeral-ssh-certificates), the certificate authority issues certificates according to your access policies. SSH-agent, key, password, and keyboard-interactive authentication remain available for standalone use.
 
 See the [operational reference](docs/REFERENCE.md) for authentication methods, command policy, credential storage, managed HTTP access, persistence, and update-check controls.
