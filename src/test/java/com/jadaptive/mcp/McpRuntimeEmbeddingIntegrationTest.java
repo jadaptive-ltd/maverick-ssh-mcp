@@ -128,6 +128,54 @@ class McpRuntimeEmbeddingIntegrationTest {
         }
     }
 
+    @Test
+    void auditsSshToolRequestsWithAuthenticatedTransportAndPeerAddress() throws Exception {
+        var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
+        try (McpRuntime runtime = runtime(McpRuntime.Mode.HTTP, "direct-token")
+                .setAdditionalBearerTokenValidator("bridge-token"::equals)) {
+            runtime.setSshAudit(events::add);
+            runtime.start();
+            for (String token : java.util.List.of("direct-token", "bridge-token")) {
+                var initialized = postAuditMcp(runtime.httpPort(), token, null, """
+                        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+                          "protocolVersion":"2025-03-26","capabilities":{},
+                          "clientInfo":{"name":"audit-test","version":"1.0"}}}
+                        """);
+                assertEquals(200, initialized.statusCode(), initialized.body());
+                String session = initialized.headers().firstValue("Mcp-Session-Id").orElseThrow();
+                postAuditMcp(runtime.httpPort(), token, session, """
+                        {"jsonrpc":"2.0","method":"notifications/initialized"}
+                        """);
+                var call = postAuditMcp(runtime.httpPort(), token, session, """
+                        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                          "name":"ssh_close","arguments":{"sshHandle":"missing"}}}
+                        """);
+                assertEquals(200, call.statusCode(), call.body());
+            }
+        }
+        assertEquals(2, events.size());
+        assertEquals("Direct", events.get(0).transport());
+        assertEquals("Bridge", events.get(1).transport());
+        for (var event : events) {
+            assertEquals("127.0.0.1", event.sourceIp());
+            assertEquals("audit-test", event.source());
+            assertEquals("ssh_close", event.event());
+            assertEquals("Failed", event.status());
+        }
+    }
+
+    private static HttpResponse<String> postAuditMcp(int port, String token, String session, String json)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/mcp"))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-03-26")
+                .POST(HttpRequest.BodyPublishers.ofString(json));
+        if (session != null) request.header("Mcp-Session-Id", session);
+        return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     private McpRuntime runtime(McpRuntime.Mode mode, String token) {
         return new McpRuntime(
                 new SshTeamService(SshTeamDeviceStore.forPath(tempDir.resolve("runtime-" + mode))),

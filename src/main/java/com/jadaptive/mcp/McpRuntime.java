@@ -59,6 +59,14 @@ public final class McpRuntime implements AutoCloseable {
     private final boolean updateChecksEnabled;
 
     private Consumer<ServletContextHandler> httpContextCustomizer;
+    private Consumer<SshToolAudit> sshAudit;
+    static final String AUDIT_SOURCE_IP = McpRuntime.class.getName() + ".sourceIp";
+    static final String AUDIT_BRIDGE = McpRuntime.class.getName() + ".bridge";
+
+    public synchronized void setSshAudit(Consumer<SshToolAudit> audit) {
+        ensureNotStarted();
+        sshAudit = Objects.requireNonNull(audit);
+    }
     private Predicate<String> additionalBearerTokenValidator;
     private ScopedMcpBearerTokens directTokens;
     private SshAuthenticationBroker authentication;
@@ -233,6 +241,9 @@ public final class McpRuntime implements AutoCloseable {
     private HttpServletStreamableServerTransportProvider createHttpTransport() {
         return HttpServletStreamableServerTransportProvider.builder()
                 .jsonMapper(mcpJsonMapper).mcpEndpoint(normalizedEndpoint())
+                .contextExtractor(request -> io.modelcontextprotocol.common.McpTransportContext.create(java.util.Map.of(
+                        AUDIT_SOURCE_IP, request.getRemoteAddr(),
+                        AUDIT_BRIDGE, Boolean.TRUE.equals(request.getAttribute(AUDIT_BRIDGE)))))
                 .keepAliveInterval(Duration.ofSeconds(15)).build();
     }
 
@@ -356,7 +367,7 @@ public final class McpRuntime implements AutoCloseable {
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification, HandleRegistry handles,
             SshConnectionGate gate, boolean scoped) {
         McpToolset.register(specification, handles, toolGate, sshTeamService, updateService,
-                debugRequests, mode == Mode.STDIO, gate, scoped, authentication);
+                debugRequests, mode == Mode.STDIO, gate, scoped, authentication, sshAudit);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
                 .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle.")
@@ -477,6 +488,7 @@ public final class McpRuntime implements AutoCloseable {
                 return;
             }
 
+            if (additionalTokenAccepted) request.setAttribute(AUDIT_BRIDGE, true);
             chain.doFilter(request, response);
         }
     }
