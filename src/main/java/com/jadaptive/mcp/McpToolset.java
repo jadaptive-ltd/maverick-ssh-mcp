@@ -120,15 +120,19 @@ final class McpToolset {
                 ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open."
                 : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open.",
                 """
-                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"type":"integer","default":22},"username":{"type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
+                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request,
                         args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, exchange.sessionId(), toolGate)));
         for (String operation : List.of("status", "complete", "cancel")) {
             spec.toolCall(tool("ssh_auth_" + operation,
-                    "Check or resume an SSH authentication or policy approval request after the user responds in the indicated browser or terminal.",
+                    switch (operation) {
+                        case "status" -> "Inspect a pending authentication or approval request without completing it.";
+                        case "cancel" -> "Cancel the pending authentication or approval request by requestId.";
+                        default -> "Complete an approved request by requestId. This can resume the original operation.";
+                    },
                     """
-                    {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"type":"string"}}}
+                    {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"description":"Opaque request identifier from the authentication provider.","type":"string"}}}
                     """),
                     (exchange, request) -> authenticationResult(authentication, registry, exchange.sessionId(), operation,
                             request.arguments()));
@@ -141,13 +145,13 @@ final class McpToolset {
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshStatus(args, registry)));
 
         spec.toolCall(tool("ssh_exec",
-                "Execute one command using an SSH exec request and wait for completion. Each call is stateless; shell state, environment changes, and working-directory changes are not retained. Include any required directory change in the command, for example: cd foo && ./run.",
+                "Execute one command using an SSH exec request and wait for completion. Commands may modify or delete data. Each call is stateless; shell state, environment changes, and working-directory changes are not retained. Include any required directory change in the command, for example: cd foo && ./run.",
                 """
                 {"type":"object","required":["sshHandle","command"],"properties":{"sshHandle":{"type":"string"},"command":{"type":"string"},"timeoutMs":{"type":"integer","default":30000},"charset":{"type":"string","default":"UTF-8"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sshExec(args, registry)));
 
-        spec.toolCall(tool("ssh_close", "Close an SSH handle.",
+        spec.toolCall(tool("ssh_close", "Disconnect the SSH session. Dependent channels and running work may be interrupted.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sshHandle\"],\"properties\":{\"sshHandle\":{\"type\":\"string\"}}" +
                         "}"),
@@ -157,7 +161,7 @@ final class McpToolset {
         if (authentication == null && !scoped && (sshConnectionGate == null || sshConnectionGate.allowsUnmanagedIo())) {
             spec.toolCall(tool("socket_open", "Open a local raw TCP socket and return a handle.",
                     """
-                    {"type":"object","required":["host","port"],"properties":{"host":{"type":"string"},"port":{"type":"integer"},"connectTimeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
+                    {"type":"object","required":["host","port"],"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer"},"connectTimeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
                     """),
                     (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> socketOpen(args, registry)));
 
@@ -214,7 +218,7 @@ final class McpToolset {
 
         spec.toolCall(tool("shell_open", "Open an SSH terminal. Pass the returned shellHandle to shell_exec, shell_execute_and_output or shell_open_child.",
                 """
-                {"type":"object","required":["sshHandle"],"additionalProperties":false,"properties":{"sshHandle":{"type":"string"},"term":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"timeoutMs":{"type":"integer"},"passwordPrompt":{"type":"string"},"encoding":{"type":"string"},"os":{"type":"string"},"detectSettings":{"type":"boolean"},"startupTimeoutSeconds":{"type":"integer"},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["sshHandle"],"additionalProperties":false,"properties":{"sshHandle":{"type":"string"},"term":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"},"timeoutMs":{"type":"integer"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"encoding":{"type":"string"},"os":{"type":"string"},"detectSettings":{"type":"boolean"},"startupTimeoutSeconds":{"type":"integer"},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> openManagedShell(args, registry)));
 
@@ -230,27 +234,27 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use shell_process_read to read output and shell_process_write to answer ordinary prompts.",
+        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec")));
 
-        spec.toolCall(tool("shell_execute_and_output", "Run a command that needs no further input. Returns output and exit code, or a processHandle if it is still running at the timeout.",
+        spec.toolCall(tool("shell_execute_and_output", "Run a command that needs no further input. Returns output and exit code, or a processHandle if it is still running at the timeout. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_execute_and_output")));
 
-        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider.",
+        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"passwordPrompt":{"type":"string"},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec_with_password_prompt")));
 
-        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle.",
+        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"type":"string"},"passwordPrompt":{"type":"string"},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_open_child")));
 
@@ -260,9 +264,9 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("shell_process_write", "Send text to a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
+        spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
                 """
-                {"type":"object","required":["processHandle","data"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"data":{"type":"string"},"appendNewline":{"type":"boolean","default":true},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["processHandle","data"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"data":{"type":"string"},"appendNewline":{"description":"Send a newline after the input, which may submit it immediately.","type":"boolean","default":true},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> shellProcess(args, registry, "shell_process_write")));
 
@@ -284,7 +288,7 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpOpen(args, registry)));
 
-        spec.toolCall(tool("sftp_close", "Close an SFTP handle.",
+        spec.toolCall(tool("sftp_close", "End the SFTP session and invalidate its open file handles.",
                 "{" +
                         "\"type\":\"object\",\"required\":[\"sftpHandle\"],\"properties\":{\"sftpHandle\":{\"type\":\"string\"}}" +
                         "}"),
@@ -357,21 +361,21 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpChown(args, registry)));
 
-        spec.toolCall(tool("sftp_file_open", "Open a remote file for random access and return an SFTP file handle.",
+        spec.toolCall(tool("sftp_file_open", "Open a remote file and return a file handle. Defaults to reading. Creation and truncation flags can create a file or erase its contents.",
                 """
-                {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"read":{"type":"boolean","default":true},"write":{"type":"boolean","default":false},"create":{"type":"boolean","default":false},"truncate":{"type":"boolean","default":false},"append":{"type":"boolean","default":false}}}
+                {"type":"object","required":["sftpHandle","path"],"properties":{"sftpHandle":{"type":"string"},"path":{"type":"string"},"read":{"type":"boolean","default":true},"write":{"type":"boolean","default":false},"create":{"type":"boolean","default":false},"truncate":{"description":"Erase existing file contents when opening.","type":"boolean","default":false},"append":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileOpen(args, registry)));
 
-        spec.toolCall(tool("sftp_file_read", "Read bytes from an open SFTP file handle at a given offset.",
+        spec.toolCall(tool("sftp_file_read", "Read bytes from an open SFTP file handle at a byte offset.",
                 """
-                {"type":"object","required":["sftpFileHandle","offset","length"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"type":"integer"},"length":{"type":"integer"},"base64":{"type":"boolean","default":false}}}
+                {"type":"object","required":["sftpFileHandle","offset","length"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"description":"Byte offset from the start of the file.","type":"integer"},"length":{"type":"integer"},"base64":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileRead(args, registry)));
 
-        spec.toolCall(tool("sftp_file_write", "Write bytes to an open SFTP file handle at a given offset.",
+        spec.toolCall(tool("sftp_file_write", "Write bytes to an open SFTP file at a byte offset. Existing bytes may be overwritten. Input defaults to Base64.",
                 """
-                {"type":"object","required":["sftpFileHandle","offset","data"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"type":"integer"},"data":{"type":"string"},"base64":{"type":"boolean","default":true}}}
+                {"type":"object","required":["sftpFileHandle","offset","data"],"properties":{"sftpFileHandle":{"type":"string"},"offset":{"description":"Byte offset from the start of the file.","type":"integer"},"data":{"type":"string"},"base64":{"type":"boolean","default":true}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange.sessionId(), request, args -> sftpFileWrite(args, registry)));
 

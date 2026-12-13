@@ -22,6 +22,7 @@ public class McpToolsetHelpers {
 	public static McpSchema.Tool tool(String name, String description, String schemaJson) {
 	    return McpSchema.Tool.builder()
 	            .name(name)
+                .annotations(ToolEffects.annotations(name))
 	            .description(description)
 	            .inputSchema(jsonSchema(schemaJson))
 	            .build();

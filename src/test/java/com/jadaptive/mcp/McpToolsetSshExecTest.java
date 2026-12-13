@@ -45,11 +45,25 @@ class McpToolsetSshExecTest {
 
             try (McpSyncClient client = McpClient.sync(transport).build()) {
                 client.initialize();
-                McpSchema.Tool sshExec = client.listTools().tools().stream()
+                var tools = client.listTools().tools();
+                var export = System.getProperty("mcp.test.exportTools");
+                if (export != null) {
+                    new tools.jackson.databind.ObjectMapper().writeValue(Path.of(export).toFile(), tools);
+                }
+                for (var tool : tools) {
+                    var hints = tool.annotations();
+                    assertTrue(hints != null && hints.readOnlyHint() != null
+                            && hints.destructiveHint() != null && hints.openWorldHint() != null, tool.name());
+                    assertTrue(!hints.readOnlyHint() || !hints.destructiveHint(), tool.name());
+                }
+                McpSchema.Tool sshExec = tools.stream()
                         .filter(tool -> "ssh_exec".equals(tool.name()))
                         .findFirst()
                         .orElseThrow();
 
+                assertEquals(false, sshExec.annotations().readOnlyHint());
+                assertEquals(true, sshExec.annotations().destructiveHint());
+                assertEquals(true, sshExec.annotations().openWorldHint());
                 assertTrue(sshExec.description().contains("stateless"));
                 assertEquals(List.of("sshHandle", "command"), sshExec.inputSchema().get("required"));
                 @SuppressWarnings("unchecked")
