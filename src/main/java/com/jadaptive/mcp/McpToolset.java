@@ -139,7 +139,7 @@ final class McpToolset {
         for (String operation : List.of("status", "complete", "cancel")) {
             spec.toolCall(tool("ssh_auth_" + operation,
                     switch (operation) {
-                        case "status" -> "Inspect a pending authentication or approval request without completing it.";
+                        case "status" -> "Read-only status check. Show any new approval link to the user. Automatically poll pending requests at pollAfterSeconds intervals without a chat reply. Stop on expiry or terminal status. Only ssh_auth_complete resumes an authenticated request.";
                         case "cancel" -> "Cancel the pending authentication or approval request by requestId.";
                         default -> "Complete an approved request by requestId. This can resume the original operation.";
                     },

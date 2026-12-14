@@ -86,6 +86,7 @@ class LocalSshAuthenticationTest {
             assertFalse(request.answer(challenge, List.of("test-password")));
             for (int i = 0; i < 200 && "processing".equals(request.publicStatus().get("status")); i++) Thread.sleep(20);
             assertEquals("authenticated", request.publicStatus().get("status"));
+            assertFalse(request.publicStatus().containsKey("pollAfterSeconds"));
             var first = request.complete(handles);
             assertNotNull(first.get("sshHandle"));
             assertEquals(first.get("sshHandle"), request.complete(handles).get("sshHandle"));
@@ -143,6 +144,7 @@ class LocalSshAuthenticationTest {
                 var pending = request.publicStatus();
                 assertEquals("processing", pending.get("status"));
                 assertFalse(pending.containsKey("message"));
+                assertEquals(3, pending.get("pollAfterSeconds"));
                 assertFalse(initial.isDone());
                 var requests = delivery.get();
                 assertEquals(request.id, requests.pending().getFirst().requestId());
@@ -152,10 +154,24 @@ class LocalSshAuthenticationTest {
                 assertEquals("authentication_required", result.get("status"));
                 assertEquals(link.get(), result.get("authenticationUrl"));
                 assertFalse(result.containsKey("command"));
+                assertTrue(result.get("message").toString().contains("without waiting for a chat reply"));
+                var before = requests.pending().getFirst();
+                for (int poll = 0; poll < 3; poll++) {
+                    var status = broker.get(request.id, "origin").publicStatus();
+                    assertEquals(3, status.get("pollAfterSeconds"));
+                    assertEquals(link.get(), status.get("authenticationUrl"));
+                    assertEquals("authentication_required", status.get("status"));
+                }
+                assertEquals(before, requests.pending().getFirst());
                 assertSame(request, broker.get(request.id, "origin"));
                 assertNull(broker.get(request.id, "other-session"));
                 assertEquals(link.get(), request.complete(handles).get("authenticationUrl"));
-                request.fail("cancelled");
+                // The relay delivers host-key rejection through Requests.cancel.
+                assertTrue(requests.cancel(request.id));
+                var rejected = request.publicStatus();
+                assertEquals("cancelled", rejected.get("status"));
+                assertFalse(rejected.containsKey("pollAfterSeconds"));
+                assertFalse(rejected.containsKey("authenticationUrl"));
             }
         }
     }
@@ -180,8 +196,10 @@ class LocalSshAuthenticationTest {
             assertEquals("authentication_required", expired.initial().get("status"));
             cancelled.fail("cancelled");
             assertEquals("cancelled", cancelled.publicStatus().get("status"));
+            assertFalse(cancelled.publicStatus().containsKey("pollAfterSeconds"));
             assertTrue(released.await(4, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals("expired", expired.publicStatus().get("status"));
+            assertFalse(expired.publicStatus().containsKey("pollAfterSeconds"));
             assertFalse(cancelled.answer("stale", List.of("will-not-be-used")));
         }
     }

@@ -434,12 +434,16 @@ final class SshAuthenticationBroker implements AutoCloseable {
             values.put("port", port);
             values.put("username", username);
             values.put("authenticationMethod", method);
-            values.put("expiresIn", Math.max(0, Duration.between(Instant.now(), deadline).toSeconds()));
+            long expiresIn = Math.max(0, Duration.between(Instant.now(), deadline).toSeconds());
+            values.put("expiresIn", expiresIn);
+            if ((awaiting() || "processing".equals(status)) && expiresIn > 0) {
+                values.put("pollAfterSeconds", 3);
+            }
             if (awaiting()) {
                 if (provider != null) {
                     if (provider.preparesUrl(id) && provider.userUrl(id).isEmpty()) {
                         values.put("status", "processing");
-                        values.put("instructions", "Approval link pending. Check ssh_auth_status for the link. No user action is available yet.");
+                        values.put("instructions", "Approval link pending. Poll ssh_auth_status automatically after pollAfterSeconds for the link. No user action is available yet.");
                         return values;
                     }
                     String instruction = provider.userInstruction(id);
@@ -451,9 +455,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
                         provider.userCommand(id).ifPresent(command -> values.put("command", command));
                     }
                 }
-                values.put("message", "Ask the user to follow the authentication instructions, then check once after they confirm.");
+                values.put("message", "Show the user the approval link or instructions immediately. Only the user can approve. "
+                        + "Poll ssh_auth_status automatically at pollAfterSeconds intervals without waiting for a chat reply. "
+                        + "Stop on expiry, cancellation, failure or unavailable request. On authenticated, call ssh_auth_complete once.");
             } else if ("processing".equals(status)) {
-                values.put("message", "The SSH operation is still running. Wait before checking the authentication status again.");
+                values.put("message", "The SSH operation is still running. Poll ssh_auth_status automatically after pollAfterSeconds while pending.");
             }
             return values;
         }

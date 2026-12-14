@@ -156,7 +156,7 @@ For Docker, run the companion inside the same container:
 docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 ```
 
-After responding, tell the client to continue. It resumes with `ssh_auth_complete`; the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Only after `authenticated` should the client call `ssh_auth_complete` once. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
 
 ![Local browser prompt to verify and save a new SSH host key](docs/images/browser-host-key-verification.png)
 
