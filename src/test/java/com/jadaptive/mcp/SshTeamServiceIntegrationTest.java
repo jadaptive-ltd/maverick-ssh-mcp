@@ -31,6 +31,17 @@ class SshTeamServiceIntegrationTest {
     }
 
     @Test
+    void rejectsInsecureEnrollmentBeforeNetworkAccess() throws Exception {
+        var service = new SshTeamService(SshTeamDeviceStore.forPath(tempDir));
+        for (String url : java.util.List.of("http://example.org", "https://user@example.org",
+                "https://example.org?key=value", "file:///tmp/test")) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> service.enroll(url, "test"));
+        }
+        assertTrue(service.registeredServer().isEmpty());
+    }
+
+    @Test
     void registerAndRevokeDeviceAgainstMockApi() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/oauth2/device_authorization", ex -> json(ex, 200,
@@ -65,6 +76,8 @@ class SshTeamServiceIntegrationTest {
         assertEquals("authorized", result.status);
         assertTrue(service.isRegistered(baseUrl));
 
+        var restarted = new SshTeamService(SshTeamDeviceStore.forPath(tempDir));
+        assertEquals(baseUrl, restarted.registeredServer().orElseThrow());
         int revokeStatus = service.revokeDevice(baseUrl, false, "device-1");
         assertEquals(204, revokeStatus);
     }
@@ -97,18 +110,10 @@ class SshTeamServiceIntegrationTest {
         assertEquals("WXYZ", first.userCode);
         assertEquals("dev-2", first.deviceCode);
 
-        SshTeamService.RegistrationResult second = service.pollRegistration(
-                baseUrl,
-                "sshteam-cli",
-                first.deviceCode,
-                first.verificationUri,
-                first.userCode,
-                1,
-                15,
-                false,
-                true);
-
-        assertEquals("authorized", second.status);
+        var enrollment = service.new Enrollment(first);
+        assertEquals(first.verificationUri, enrollment.verificationUri());
+        assertEquals("authorized", enrollment.poll());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, enrollment::poll);
         assertTrue(service.isRegistered(baseUrl));
     }
 

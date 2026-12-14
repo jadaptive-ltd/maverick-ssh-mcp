@@ -50,6 +50,42 @@ public final class SshTeamService {
         }
     }
 
+    /** Pending device secrets stay inside this process. */
+    public final class Enrollment {
+        private final RegistrationResult pending;
+        private boolean finished;
+
+        Enrollment(RegistrationResult pending) {
+            this.pending = pending;
+        }
+
+        public String verificationUri() {
+            return pending.verificationUri;
+        }
+
+        public synchronized String poll() throws Exception {
+            if (finished) throw new IllegalStateException("Enrollment finished");
+            synchronized (SshTeamService.this) {
+                var result = pollRegistration(pending.server, "sshteam-cli", pending.deviceCode,
+                        pending.verificationUri, pending.userCode, 5, 5, false, true);
+                finished = !"authorization_pending".equals(result.status);
+                return result.status;
+            }
+        }
+    }
+
+    public Enrollment enroll(String server, String device) throws Exception {
+        var uri = java.net.URI.create(server);
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                || uri.getUserInfo() != null || uri.getQuery() != null || uri.getFragment() != null)
+            throw new IllegalArgumentException("Expected an HTTPS SSH Teams server");
+        return new Enrollment(register(server, "sshteam-cli", "signing", device, 5, 5, false, false, true));
+    }
+
+    public Optional<String> registeredServer() throws Exception {
+        return store.getDefaultServer().filter(this::isRegistered);
+    }
+
     RegistrationResult register(String serverUrl, String clientId, String scope, String deviceName,
             int pollIntervalSeconds, int maxWaitSeconds, boolean waitForAuthorization,
             boolean ignoreSslTrust, boolean setDefault) throws Exception {

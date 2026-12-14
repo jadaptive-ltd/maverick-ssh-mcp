@@ -119,6 +119,14 @@ public final class McpRuntime implements AutoCloseable {
             throw exception;
         }
     }
+    private boolean restrictedToolset;
+
+    /** Use the same SSH-only registration as scoped bearer sessions. */
+    public synchronized void useSshOnlyTools() {
+        ensureNotStarted();
+        restrictedToolset = true;
+    }
+
     private boolean started;
     private McpSyncServer mcpServer;
     private Server httpServer;
@@ -361,7 +369,7 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification) {
-        return buildServer(specification, registry, sshConnectionGate, false);
+        return buildServer(specification, registry, sshConnectionGate, restrictedToolset);
     }
 
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification, HandleRegistry handles,
