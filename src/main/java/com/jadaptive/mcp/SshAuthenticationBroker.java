@@ -58,6 +58,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 return request != null && request.answerFields(challenge, values, retention);
             }
 
+            public void urlReady(String id) {
+                var request = local(id);
+                if (request != null) {
+                    synchronized (request) { request.notifyAll(); }
+                }
+            }
+
             public boolean cancel(String id) {
                 var request = local(id);
                 if (request == null) return false;
@@ -181,7 +188,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     Request get(String id, String owner) {
         var request = requests.get(id);
-        return request != null && request.owner.equals(owner) ? request : null;
+        if (request != null && request.owner.equals(owner)) return request;
+        System.getLogger(SshAuthenticationBroker.class.getName()).log(System.Logger.Level.WARNING,
+                request == null ? "SSH authentication lookup failed: request not present"
+                        : "SSH authentication lookup failed: MCP session mismatch");
+        return null;
     }
 
     Request local(String id) {
@@ -426,6 +437,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
             values.put("expiresIn", Math.max(0, Duration.between(Instant.now(), deadline).toSeconds()));
             if (awaiting()) {
                 if (provider != null) {
+                    if (provider.preparesUrl(id) && provider.userUrl(id).isEmpty()) {
+                        values.put("status", "processing");
+                        values.put("instructions", "Approval link pending. Check ssh_auth_status for the link. No user action is available yet.");
+                        return values;
+                    }
                     String instruction = provider.userInstruction(id);
                     values.put("instructions", instruction);
                     var url = provider.userUrl(id);
@@ -446,6 +462,18 @@ final class SshAuthenticationBroker implements AutoCloseable {
             long remaining = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
             while ("processing".equals(status) && System.nanoTime() < remaining) {
                 TimeUnit.NANOSECONDS.timedWait(this, Math.max(1, remaining - System.nanoTime()));
+            }
+            // Release the monitor so the relay can inspect the challenge and publish its link.
+            long linkDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (awaiting() && provider != null && provider.preparesUrl(id)
+                    && provider.userUrl(id).isEmpty()) {
+                long left = linkDeadline - System.nanoTime();
+                if (left <= 0) {
+                    System.getLogger(SshAuthenticationBroker.class.getName()).log(System.Logger.Level.WARNING,
+                            "SSH approval URL still pending after five seconds");
+                    break;
+                }
+                TimeUnit.NANOSECONDS.timedWait(this, left);
             }
             return publicStatus();
         }

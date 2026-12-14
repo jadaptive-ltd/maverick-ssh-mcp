@@ -59,6 +59,10 @@ final class FallbackInteractionProvider implements InteractionProvider {
                 return find(id).isPresent() && requests.respond(id, challenge, fields, retention);
             }
 
+            public void urlReady(String id) {
+                if (find(id).isPresent()) requests.urlReady(id);
+            }
+
             public boolean cancel(String id) {
                 return find(id).isPresent() && requests.cancel(id);
             }
@@ -72,6 +76,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
     @Override
     public String userInstruction(String id) {
         return selected(id).userInstruction(id);
+    }
+
+    @Override
+    public boolean preparesUrl(String id) {
+        return selected(id).preparesUrl(id);
     }
 
     @Override

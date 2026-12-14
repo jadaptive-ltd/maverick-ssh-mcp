@@ -109,6 +109,58 @@ class LocalSshAuthenticationTest {
     }
 
     @Test
+    @Timeout(10)
+    void waitsForRelayUrlBeforeAskingUserAndRetainsSessionOwnership() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20));
+                var handles = new HandleRegistry()) {
+            var link = new java.util.concurrent.atomic.AtomicReference<String>();
+            var waiting = new java.util.concurrent.CountDownLatch(1);
+            var delivery = new java.util.concurrent.atomic.AtomicReference<InteractionProvider.Requests>();
+            var relay = new InteractionProvider() {
+                public String name() { return "test-relay"; }
+                public AutoCloseable start(Requests requests) {
+                    delivery.set(requests);
+                    return () -> {};
+                }
+                public boolean preparesUrl(String id) { return true; }
+                public java.util.Optional<String> userUrl(String id) {
+                    waiting.countDown();
+                    return java.util.Optional.ofNullable(link.get());
+                }
+            };
+            var routing = new FallbackInteractionProvider(relay, relay, () -> true);
+            broker.setInteractionProvider(routing);
+            try (var started = routing.start(broker.providerRequests())) {
+                var request = broker.start("origin", "test.invalid", 22, "tester", interaction -> {
+                    interaction.approveHostKey(false, "ssh-ed25519", "test-fingerprint", List.of());
+                    throw new IllegalStateException();
+                });
+                var initial = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try { return request.initial(); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                });
+                assertTrue(waiting.await(3, java.util.concurrent.TimeUnit.SECONDS));
+                var pending = request.publicStatus();
+                assertEquals("processing", pending.get("status"));
+                assertFalse(pending.containsKey("message"));
+                assertFalse(initial.isDone());
+                var requests = delivery.get();
+                assertEquals(request.id, requests.pending().getFirst().requestId());
+                link.set("https://relay.example/s/approval");
+                requests.urlReady(request.id);
+                var result = initial.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals("authentication_required", result.get("status"));
+                assertEquals(link.get(), result.get("authenticationUrl"));
+                assertFalse(result.containsKey("command"));
+                assertSame(request, broker.get(request.id, "origin"));
+                assertNull(broker.get(request.id, "other-session"));
+                assertEquals(link.get(), request.complete(handles).get("authenticationUrl"));
+                request.fail("cancelled");
+            }
+        }
+    }
+
+    @Test
     @Timeout(8)
     void cancellationAndExpiryReleaseWaitingAuthenticationWorkers() throws Exception {
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(2))) {

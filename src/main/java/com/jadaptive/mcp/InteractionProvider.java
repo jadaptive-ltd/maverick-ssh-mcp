@@ -25,9 +25,15 @@ public interface InteractionProvider {
         return Optional.empty();
     }
 
+    /** True for providers that asynchronously publish a browser link. */
+    default boolean preparesUrl(String requestId) {
+        return false;
+    }
+
     /** The trusted provider may inspect each challenge and submit responses until its expiry. */
     interface Requests {
         List<Challenge> pending();
+        default void urlReady(String requestId) {}
         Optional<Challenge> find(String requestId);
         boolean respond(String requestId, String challengeId, Map<String, String> values, Retention retention);
         boolean cancel(String requestId);
