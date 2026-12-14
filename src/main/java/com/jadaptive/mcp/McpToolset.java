@@ -81,14 +81,14 @@ final class McpToolset {
             SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication) {
         register(spec, registry, toolGate, sshTeamService, updateService, debugRequests, stdioMode,
-                sshConnectionGate, scoped, authentication, null);
+                sshConnectionGate, scoped, authentication, null, false);
     }
 
     @SuppressWarnings("unused")
 	static void register(McpServer.SyncSpecification<?> spec, HandleRegistry registry, ToolGate toolGate,
             SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication,
-            java.util.function.Consumer<SshToolAudit> audit) {
+            java.util.function.Consumer<SshToolAudit> audit, boolean bridge) {
         McpToolsetHelpers.debugRequests = debugRequests;
         McpToolsetHelpers.stdioMode = stdioMode;
 
@@ -98,24 +98,28 @@ final class McpToolset {
                 """),
                 (exchange, request) -> getVersion(updateService));
 
-        if (!scoped) {
-            spec.toolCall(tool("sshteam_register", "Register this MCP runtime as an SSH Team device using OAuth device flow.",
-                    """
-                    {"type":"object","required":["serverUrl"],"properties":{"serverUrl":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"scope":{"type":"string","default":"signing"},"deviceName":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"waitForAuthorization":{"type":"boolean","default":false},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
-                    """),
-                    (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshteamRegister(args, sshTeamService)));
+        if (!scoped || bridge) {
+            if (bridge) {
+                registerBridgeTeams(spec, registry, toolGate, sshTeamService, audit);
+            } else {
+                spec.toolCall(tool("sshteam_register", "Register this MCP runtime as an SSH Team device using OAuth device flow.",
+                        """
+                        {"type":"object","required":["serverUrl"],"properties":{"serverUrl":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"scope":{"type":"string","default":"signing"},"deviceName":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"waitForAuthorization":{"type":"boolean","default":false},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
+                        """),
+                        (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshteamRegister(args, sshTeamService)));
 
+                spec.toolCall(tool("sshteam_register_poll", "Poll SSH Team OAuth device flow using a previously returned device code.",
+                        """
+                        {"type":"object","required":["serverUrl","deviceCode"],"properties":{"serverUrl":{"type":"string"},"deviceCode":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"verificationUri":{"type":"string"},"userCode":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
+                        """),
+                        (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshteamRegisterPoll(args, sshTeamService)));
+
+            }
             spec.toolCall(tool("sshteam_status", "List local SSH Team registrations and token state.",
                     """
                     {"type":"object","properties":{"serverUrl":{"type":"string"}}}
                     """),
                     (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshteamStatus(args, sshTeamService)));
-
-            spec.toolCall(tool("sshteam_register_poll", "Poll SSH Team OAuth device flow using a previously returned device code.",
-                    """
-                    {"type":"object","required":["serverUrl","deviceCode"],"properties":{"serverUrl":{"type":"string"},"deviceCode":{"type":"string"},"clientId":{"type":"string","default":"sshteam-cli"},"verificationUri":{"type":"string"},"userCode":{"type":"string"},"pollIntervalSeconds":{"type":"integer","default":5},"maxWaitSeconds":{"type":"integer","default":600},"ignoreSslTrust":{"type":"boolean","default":false},"setDefault":{"type":"boolean","default":true}}}
-                    """),
-                    (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshteamRegisterPoll(args, sshTeamService)));
 
             spec.toolCall(tool("sshteam_revoke_device", "Revoke an SSH Team device by id.",
                     """
@@ -603,6 +607,35 @@ final class McpToolset {
         catch (Exception e) {
             return error("sshteam_register failed: " + e.getMessage());
         }
+    }
+
+    private static void registerBridgeTeams(McpServer.SyncSpecification<?> spec, HandleRegistry registry,
+            ToolGate gate, SshTeamService teams, java.util.function.Consumer<SshToolAudit> audit) {
+        var approvals = new BridgeTeamEnrollment();
+        spec.toolCall(tool("sshteam_register", "Register this shared node with SSH Teams and set its default server after user approval.",
+                """
+                {"type":"object","required":["serverUrl"],"properties":{"serverUrl":{"type":"string"},"deviceName":{"type":"string"}}}
+                """),
+                (exchange, request) -> runGated(gate, registry, exchange, audit, request, args -> {
+                    try {
+                        var enrollment = teams.enroll(stringArg(args, "serverUrl", true),
+                                defaultString(stringArg(args, "deviceName", false), "JCB Node"));
+                        return ok(new LinkedHashMap<>(approvals.start(enrollment)));
+                    } catch (Exception e) {
+                        return error("SSH Teams registration failed. Check the HTTPS server address and node connectivity.");
+                    }
+                }));
+        spec.toolCall(tool("sshteam_register_poll", "Complete SSH Teams registration after the user approves the link.",
+                """
+                {"type":"object","required":["registrationId"],"properties":{"registrationId":{"type":"string"}}}
+                """),
+                (exchange, request) -> runGated(gate, registry, exchange, audit, request, args -> {
+                    try {
+                        return ok(new LinkedHashMap<>(approvals.poll(stringArg(args, "registrationId", true))));
+                    } catch (Exception e) {
+                        return error("Could not poll SSH Teams. Check registration status and restart if expired.");
+                    }
+                }));
     }
 
     private static McpSchema.CallToolResult sshteamStatus(Map<String, Object> args, SshTeamService sshTeamService) {

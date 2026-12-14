@@ -112,7 +112,13 @@ class SshTeamServiceIntegrationTest {
 
         var enrollment = service.new Enrollment(first);
         assertEquals(first.verificationUri, enrollment.verificationUri());
-        assertEquals("authorized", enrollment.poll());
+        var bridge = new BridgeTeamEnrollment();
+        var response = bridge.start(enrollment);
+        assertEquals(first.verificationUri, response.get("verificationUri"));
+        assertTrue(!response.toString().contains(first.deviceCode));
+        String id = response.get("registrationId");
+        assertEquals("authorized", bridge.poll(id).get("status"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> bridge.poll(id));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, enrollment::poll);
         assertTrue(service.isRegistered(baseUrl));
     }

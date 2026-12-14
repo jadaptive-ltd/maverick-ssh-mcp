@@ -121,8 +121,8 @@ public final class McpRuntime implements AutoCloseable {
     }
     private boolean restrictedToolset;
 
-    /** Use the same SSH-only registration as scoped bearer sessions. */
-    public synchronized void useSshOnlyTools() {
+    /** Expose SSH and Teams onboarding on the bridge. Direct bearer sessions remain scoped. */
+    public synchronized void useBridgeTools() {
         ensureNotStarted();
         restrictedToolset = true;
     }
@@ -369,13 +369,13 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification) {
-        return buildServer(specification, registry, sshConnectionGate, restrictedToolset);
+        return buildServer(specification, registry, sshConnectionGate, false);
     }
 
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification, HandleRegistry handles,
             SshConnectionGate gate, boolean scoped) {
         McpToolset.register(specification, handles, toolGate, sshTeamService, updateService,
-                debugRequests, mode == Mode.STDIO, gate, scoped, authentication, sshAudit);
+                debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, sshAudit, restrictedToolset && !scoped);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
                 .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle.")
