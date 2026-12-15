@@ -13,6 +13,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
@@ -32,7 +34,7 @@ class SshTeamServiceIntegrationTest {
 
     @Test
     void rejectsInsecureEnrollmentBeforeNetworkAccess() throws Exception {
-        var service = new SshTeamService(SshTeamDeviceStore.forPath(tempDir));
+        var service = new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir));
         for (String url : java.util.List.of("http://example.org", "https://user@example.org",
                 "https://example.org?key=value", "file:///tmp/test")) {
             org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
@@ -59,10 +61,10 @@ class SshTeamServiceIntegrationTest {
         server.start();
 
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        SshTeamDeviceStore store = SshTeamDeviceStore.forPath(tempDir);
-        SshTeamService service = new SshTeamService(store);
+        SshTeamsDeviceStore store = SshTeamsDeviceStore.forPath(tempDir);
+        SshTeamsService service = new SshTeamsService(store);
 
-        SshTeamService.RegistrationResult result = service.register(
+        SshTeamsService.RegistrationResult result = service.register(
                 baseUrl,
                 "sshteam-cli",
                 "signing",
@@ -73,10 +75,10 @@ class SshTeamServiceIntegrationTest {
                 false,
                 true);
 
-        assertEquals("authorized", result.status);
+        assertEquals("authorized", result.status());
         assertTrue(service.isRegistered(baseUrl));
 
-        var restarted = new SshTeamService(SshTeamDeviceStore.forPath(tempDir));
+        var restarted = new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir));
         assertEquals(baseUrl, restarted.registeredServer().orElseThrow());
         int revokeStatus = service.revokeDevice(baseUrl, false, "device-1");
         assertEquals(204, revokeStatus);
@@ -92,10 +94,10 @@ class SshTeamServiceIntegrationTest {
         server.start();
 
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        SshTeamDeviceStore store = SshTeamDeviceStore.forPath(tempDir);
-        SshTeamService service = new SshTeamService(store);
+        SshTeamsDeviceStore store = SshTeamsDeviceStore.forPath(tempDir);
+        SshTeamsService service = new SshTeamsService(store);
 
-        SshTeamService.RegistrationResult first = service.register(
+        SshTeamsService.RegistrationResult first = service.register(
                 baseUrl,
                 "sshteam-cli",
                 "signing",
@@ -106,16 +108,16 @@ class SshTeamServiceIntegrationTest {
                 false,
                 true);
 
-        assertEquals("authorization_pending", first.status);
-        assertEquals("WXYZ", first.userCode);
-        assertEquals("dev-2", first.deviceCode);
+        assertEquals("authorization_pending", first.status());
+        assertEquals("WXYZ", first.userCode());
+        assertEquals("dev-2", first.deviceCode());
 
         var enrollment = service.new Enrollment(first);
-        assertEquals(first.verificationUri, enrollment.verificationUri());
+        assertEquals(first.verificationUri(), enrollment.verificationUri());
         var bridge = new BridgeTeamEnrollment();
         var response = bridge.start(enrollment);
-        assertEquals(first.verificationUri, response.get("verificationUri"));
-        assertTrue(!response.toString().contains(first.deviceCode));
+        assertEquals(first.verificationUri(), response.get("verificationUri"));
+        assertTrue(!response.toString().contains(first.deviceCode()));
         String id = response.get("registrationId");
         assertEquals("authorized", bridge.poll(id).get("status"));
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> bridge.poll(id));

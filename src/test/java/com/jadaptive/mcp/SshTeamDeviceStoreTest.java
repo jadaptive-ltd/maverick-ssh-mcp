@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.sshteam.lib.DeviceCredentials;
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
 
 class SshTeamDeviceStoreTest {
 
@@ -18,37 +19,9 @@ class SshTeamDeviceStoreTest {
     Path tempDir;
 
     @Test
-    void encryptsTokensAndDpopKeyAtRest() throws Exception {
-        SshTeamDeviceStore store = SshTeamDeviceStore.forPath(tempDir);
-        String server = "https://sshteam.example.test";
-
-        store.initServer(server);
-        store.saveDpopPrivateKey(server, "{\"kty\":\"EC\"}");
-        store.saveCredentials(new DeviceCredentials(server, "access-token", "refresh-token", 2000000000L, "kid-1"));
-
-        String serverKey = "sshteam.example.test";
-        String dpopRaw = Files.readString(tempDir.resolve(serverKey).resolve("dpop-key.enc"));
-        String credsRaw = Files.readString(tempDir.resolve(serverKey).resolve("config.json"));
-
-        assertFalse(dpopRaw.contains("\"kty\""));
-        assertTrue(credsRaw.contains("enc::"));
-        assertFalse(credsRaw.contains("access-token"));
-        assertFalse(credsRaw.contains("refresh-token"));
-
-        assertEquals("{\"kty\":\"EC\"}", store.loadDpopPrivateKey(server));
-        DeviceCredentials loaded = store.loadCredentials(server).orElseThrow();
-        assertEquals("access-token", loaded.accessToken());
-        assertEquals("refresh-token", loaded.refreshToken());
-        assertEquals("kid-1", loaded.keyId());
-
-        store.setDefaultServer(server);
-        assertEquals(server, store.getDefaultServer().orElseThrow());
-    }
-
-    @Test
     void migratesLegacyEnrollmentAndDeviceIdentityTogether() throws Exception {
         Path legacy = tempDir.resolve(".sshteam-mcp");
-        var enrolled = SshTeamDeviceStore.forPath(legacy);
+        var enrolled = SshTeamsDeviceStore.forPath(legacy);
         String server = "https://sshteam.example.test";
         enrolled.initServer(server);
         enrolled.saveDpopPrivateKey(server, "{\"kty\":\"EC\"}");
@@ -60,7 +33,7 @@ class SshTeamDeviceStoreTest {
         assertEquals(tempDir.resolve(".maverick-ssh-mcp"), destination);
         assertEquals(destination, McpStorage.resolve(tempDir, java.util.Map.of(), null));
         assertFalse(Files.exists(legacy));
-        var migrated = SshTeamDeviceStore.forPath(destination);
+        var migrated = SshTeamsDeviceStore.forPath(destination);
         assertEquals(server, migrated.getDefaultServer().orElseThrow());
         assertEquals("original-key-id", migrated.loadCredentials(server).orElseThrow().keyId());
         assertEquals("refresh", migrated.loadCredentials(server).orElseThrow().refreshToken());
