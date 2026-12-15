@@ -19,6 +19,9 @@ import org.eclipse.jetty.servlet.ServletHolder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -104,7 +107,7 @@ class McpRuntimeEmbeddingIntegrationTest {
     @Test
     void legacyUnauthenticatedHttpRuntimeRemainsOpen() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir.resolve("legacy"))),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir.resolve("legacy"))),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
@@ -178,7 +181,7 @@ class McpRuntimeEmbeddingIntegrationTest {
 
     private McpRuntime runtime(McpRuntime.Mode mode, String token) {
         return new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir.resolve("runtime-" + mode))),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir.resolve("runtime-" + mode))),
                 new DumbToolGate(),
                 mode,
                 "127.0.0.1",

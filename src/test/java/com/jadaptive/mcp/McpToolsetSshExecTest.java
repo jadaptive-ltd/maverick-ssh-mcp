@@ -11,6 +11,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -29,7 +32,7 @@ class McpToolsetSshExecTest {
     @Test
     void registersStatelessSshExecToolContract() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
@@ -82,7 +85,7 @@ class McpToolsetSshExecTest {
                 : java.util.Optional.empty();
 
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 toolGate,
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",

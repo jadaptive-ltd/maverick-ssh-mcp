@@ -39,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.sshteam.lib.hsm.SshTeamsService;
 import com.sshtools.client.KeyboardInteractiveAuthenticator;
 import com.sshtools.client.PasswordAuthenticator;
 import com.sshtools.client.PasswordOverKeyboardInteractiveCallback;
@@ -78,7 +79,7 @@ final class McpToolset {
     }
 
     static void register(McpServer.SyncSpecification<?> spec, HandleRegistry registry, ToolGate toolGate,
-            SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
+            SshTeamsService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication) {
         register(spec, registry, toolGate, sshTeamService, updateService, debugRequests, stdioMode,
                 sshConnectionGate, scoped, authentication, null, false);
@@ -86,7 +87,7 @@ final class McpToolset {
 
     @SuppressWarnings("unused")
 	static void register(McpServer.SyncSpecification<?> spec, HandleRegistry registry, ToolGate toolGate,
-            SshTeamService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
+			SshTeamsService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication,
             java.util.function.Consumer<SshToolAudit> audit, boolean bridge) {
         McpToolsetHelpers.debugRequests = debugRequests;
@@ -476,7 +477,7 @@ final class McpToolset {
     }
     
     private static McpSchema.CallToolResult sshConnect(Map<String, Object> args, HandleRegistry registry,
-            SshTeamService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner, ToolGate toolGate) {
+            SshTeamsService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner, ToolGate toolGate) {
         try {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
@@ -577,7 +578,7 @@ final class McpToolset {
         return false;
     }
 
-    private static McpSchema.CallToolResult sshteamRegister(Map<String, Object> args, SshTeamService sshTeamService) {
+    private static McpSchema.CallToolResult sshteamRegister(Map<String, Object> args, SshTeamsService sshTeamService) {
         try {
             String serverUrl = stringArg(args, "serverUrl", true);
             String clientId = defaultString(stringArg(args, "clientId", false), "sshteam-cli");
@@ -589,7 +590,7 @@ final class McpToolset {
             boolean ignoreSslTrust = boolArg(args, "ignoreSslTrust", false);
             boolean setDefault = boolArg(args, "setDefault", true);
 
-            SshTeamService.RegistrationResult result = sshTeamService.register(
+            SshTeamsService.RegistrationResult result = sshTeamService.register(
                     serverUrl,
                     clientId,
                     scope,
@@ -601,20 +602,20 @@ final class McpToolset {
                     setDefault);
 
             Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("status", result.status);
-            payload.put("server", result.server);
-            payload.put("verificationUri", result.verificationUri);
-            payload.put("userCode", result.userCode);
-            payload.put("deviceCode", result.deviceCode);
-            payload.put("message", result.message);
-            if (result.accessTokenExpiresAt != null) {
-                payload.put("accessTokenExpiresAt", result.accessTokenExpiresAt);
+            payload.put("status", result.status());
+            payload.put("server", result.server());
+            payload.put("verificationUri", result.verificationUri());
+            payload.put("userCode", result.userCode());
+            payload.put("deviceCode", result.deviceCode());
+            payload.put("message", result.message());
+            if (result.accessTokenExpiresAt() != null) {
+                payload.put("accessTokenExpiresAt", result.accessTokenExpiresAt());
             }
-            if (result.keyId != null) {
-                payload.put("keyId", result.keyId);
+            if (result.keyId() != null) {
+                payload.put("keyId", result.keyId());
             }
-            if (result.defaultServerUpdated != null) {
-                payload.put("defaultServerUpdated", result.defaultServerUpdated);
+            if (result.defaultServerUpdated() != null) {
+                payload.put("defaultServerUpdated", result.defaultServerUpdated());
             }
             return ok(payload);
         }
@@ -624,7 +625,7 @@ final class McpToolset {
     }
 
     private static void registerBridgeTeams(McpServer.SyncSpecification<?> spec, HandleRegistry registry,
-            ToolGate gate, SshTeamService teams, java.util.function.Consumer<SshToolAudit> audit) {
+            ToolGate gate, SshTeamsService teams, java.util.function.Consumer<SshToolAudit> audit) {
         var approvals = new BridgeTeamEnrollment();
         spec.toolCall(tool("sshteam_register", "Register this shared node with SSH Teams and set its default server after user approval.",
                 """
@@ -652,7 +653,7 @@ final class McpToolset {
                 }));
     }
 
-    private static McpSchema.CallToolResult sshteamStatus(Map<String, Object> args, SshTeamService sshTeamService) {
+    private static McpSchema.CallToolResult sshteamStatus(Map<String, Object> args, SshTeamsService sshTeamService) {
         try {
             String serverUrl = stringArg(args, "serverUrl", false);
             List<Map<String, Object>> registrations = sshTeamService.listRegistrations(serverUrl);
@@ -663,7 +664,7 @@ final class McpToolset {
         }
     }
 
-    private static McpSchema.CallToolResult sshteamRegisterPoll(Map<String, Object> args, SshTeamService sshTeamService) {
+    private static McpSchema.CallToolResult sshteamRegisterPoll(Map<String, Object> args, SshTeamsService sshTeamService) {
         try {
             String serverUrl = stringArg(args, "serverUrl", true);
             String deviceCode = stringArg(args, "deviceCode", true);
@@ -675,7 +676,7 @@ final class McpToolset {
             boolean ignoreSslTrust = boolArg(args, "ignoreSslTrust", false);
             boolean setDefault = boolArg(args, "setDefault", true);
 
-            SshTeamService.RegistrationResult result = sshTeamService.pollRegistration(
+            SshTeamsService.RegistrationResult result = sshTeamService.pollRegistration(
                     serverUrl,
                     clientId,
                     deviceCode,
@@ -687,20 +688,20 @@ final class McpToolset {
                     setDefault);
 
             Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("status", result.status);
-            payload.put("server", result.server);
-            payload.put("verificationUri", result.verificationUri);
-            payload.put("userCode", result.userCode);
-            payload.put("deviceCode", result.deviceCode);
-            payload.put("message", result.message);
-            if (result.accessTokenExpiresAt != null) {
-                payload.put("accessTokenExpiresAt", result.accessTokenExpiresAt);
+            payload.put("status", result.status());
+            payload.put("server", result.server());
+            payload.put("verificationUri", result.verificationUri());
+            payload.put("userCode", result.userCode());
+            payload.put("deviceCode", result.deviceCode());
+            payload.put("message", result.message());
+            if (result.accessTokenExpiresAt() != null) {
+                payload.put("accessTokenExpiresAt", result.accessTokenExpiresAt());
             }
-            if (result.keyId != null) {
-                payload.put("keyId", result.keyId);
+            if (result.keyId() != null) {
+                payload.put("keyId", result.keyId());
             }
-            if (result.defaultServerUpdated != null) {
-                payload.put("defaultServerUpdated", result.defaultServerUpdated);
+            if (result.defaultServerUpdated() != null) {
+                payload.put("defaultServerUpdated", result.defaultServerUpdated());
             }
             return ok(payload);
         }
@@ -709,7 +710,7 @@ final class McpToolset {
         }
     }
 
-    private static McpSchema.CallToolResult sshteamRevokeDevice(Map<String, Object> args, SshTeamService sshTeamService) {
+    private static McpSchema.CallToolResult sshteamRevokeDevice(Map<String, Object> args, SshTeamsService sshTeamService) {
         try {
             String serverUrl = stringArg(args, "serverUrl", false);
             String deviceId = stringArg(args, "deviceId", true);

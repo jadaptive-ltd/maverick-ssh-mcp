@@ -12,6 +12,9 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 class McpRuntimeHttpAuthIntegrationTest {
     @TempDir
     Path tempDir;
@@ -22,7 +25,7 @@ class McpRuntimeHttpAuthIntegrationTest {
     @Test
     void rejectsRequestWithoutBearerTokenWhenConfigured() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-        		new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+        		new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
@@ -40,7 +43,7 @@ class McpRuntimeHttpAuthIntegrationTest {
     @Test
     void acceptsRequestWithMatchingBearerTokenWhenConfigured() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-        		new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+        		new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",

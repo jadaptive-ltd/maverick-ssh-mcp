@@ -23,6 +23,9 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 class McpRuntimeOAuthIntegrationTest {
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -193,7 +196,7 @@ class McpRuntimeOAuthIntegrationTest {
 
     private McpRuntime oauthRuntime() {
         return new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",

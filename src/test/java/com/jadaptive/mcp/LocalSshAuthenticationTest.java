@@ -1,21 +1,32 @@
 package com.jadaptive.mcp;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
-import com.sshtools.client.SshClient.SshClientBuilder;
-import com.sshtools.common.publickey.SshKeyPairGenerator;
-import com.sshtools.common.publickey.SshKeyUtils;
-import com.sshtools.server.InMemoryPasswordAuthenticator;
-import com.sshtools.server.SshServer;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+import com.sshtools.client.SshClient.SshClientBuilder;
+import com.sshtools.common.publickey.SshKeyPairGenerator;
+import com.sshtools.common.publickey.SshKeyUtils;
+import com.sshtools.server.InMemoryPasswordAuthenticator;
+import com.sshtools.server.SshServer;
 
 class LocalSshAuthenticationTest {
     @TempDir Path directory;
@@ -52,7 +63,7 @@ class LocalSshAuthenticationTest {
             server.addHostKey(key);
             server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
             server.start();
-            var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+            var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
             var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
@@ -286,7 +297,7 @@ class LocalSshAuthenticationTest {
             server.addAuthenticator(new com.sshtools.server.InMemoryPublicKeyAuthenticator()
                     .addAuthorizedKey("mcp", identity.getPublicKey()));
             server.start();
-            var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+            var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
             SshAuthenticationBroker.Attempt attempt = interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
@@ -420,7 +431,7 @@ class LocalSshAuthenticationTest {
                 return () -> closed.set(true);
             }
         };
-        var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+        var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
         try {
             try (var runtime = new McpRuntime(teams, (tool, parameters) -> java.util.Optional.empty(),
                     McpRuntime.Mode.STDIO, "127.0.0.1", 0, "/mcp")) {
@@ -478,7 +489,7 @@ class LocalSshAuthenticationTest {
         System.setProperty("maverick.auth.known-hosts", known.toString());
         var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
         var rotated = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
-        var teams = new SshTeamService(SshTeamDeviceStore.forPath(directory.resolve("teams")));
+        var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
         try {
             try (var probe = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
                 int port = probe.getLocalPort();
@@ -572,7 +583,7 @@ class LocalSshAuthenticationTest {
     }
 
     private SshAuthenticationBroker.Request startHostKeyTestConnection(SshAuthenticationBroker broker,
-            SshTeamService teams, int port) throws Exception {
+            SshTeamsService teams, int port) throws Exception {
         var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
                 MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                 .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(6)),

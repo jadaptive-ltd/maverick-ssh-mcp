@@ -1,5 +1,5 @@
 import com.jadaptive.mcp.McpToolsetExtensions;
-import com.jadaptive.mcp.SshTeamServiceExtension;
+import com.sshteam.lib.hsm.SshTeamServiceExtension;
 
 module com.jadaptive.mcp {
 	requires transitive com.sshtools.synergy.common;
@@ -19,6 +19,7 @@ module com.jadaptive.mcp {
 	requires transitive com.sshteam.lib;
 	requires transitive org.eclipse.jetty.servlet;
 	requires io.modelcontextprotocol.sdk.mcp.core;
+	requires transitive com.sshteam.lib.hsm;
 	exports com.jadaptive.mcp;
 	
 	uses io.modelcontextprotocol.json.McpJsonMapperSupplier;

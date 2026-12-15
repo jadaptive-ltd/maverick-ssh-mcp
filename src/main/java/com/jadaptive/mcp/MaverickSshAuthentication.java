@@ -1,5 +1,13 @@
 package com.jadaptive.mcp;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+
+import com.sshteam.lib.hsm.SshTeamsCertificateAuthenticator;
+import com.sshteam.lib.hsm.SshTeamsService;
 import com.sshtools.client.KeyboardInteractiveAuthenticator;
 import com.sshtools.client.KeyboardInteractiveCallback;
 import com.sshtools.client.KeyboardInteractivePrompt;
@@ -8,12 +16,6 @@ import com.sshtools.client.SshClient;
 import com.sshtools.client.SshClient.SshClientBuilder;
 import com.sshtools.common.knownhosts.KnownHostsFile;
 import com.sshtools.common.ssh.SshConnection;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.List;
 
 final class MaverickSshAuthentication {
     private interface Provider {
@@ -21,7 +23,7 @@ final class MaverickSshAuthentication {
     }
 
     static SshClient connect(SshClientBuilder builder, String host, int port, SshConnectionGate.Target target,
-            SshTeamService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout) throws Exception {
+            SshTeamsService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout) throws Exception {
         String knownHostsPath = System.getProperty("maverick.auth.known-hosts");
         var knownHosts = new InteractiveHostKeys(
                 knownHostsPath == null ? KnownHostsFile.defaultKnownHostsFile() : Path.of(knownHostsPath),
@@ -35,7 +37,7 @@ final class MaverickSshAuthentication {
         var providers = java.util.Map.<String, Provider>of(
                 "teams", (client, human) -> {
                     if (teams.isRegistered(null)) {
-                        client.add(new SshTeamCertificateAuthenticator(teams, null, false, null, null));
+                        client.add(new SshTeamsCertificateAuthenticator(teams, null, false, null, null));
                     }
                 },
                 "publickey", (client, human) -> configureKey(client, sshConfig, target, human),

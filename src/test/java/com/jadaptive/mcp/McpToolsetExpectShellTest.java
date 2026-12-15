@@ -11,6 +11,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
 
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -29,7 +31,7 @@ class McpToolsetExpectShellTest {
                 "shell_request_input", "shell_process_read", "shell_process_write", "shell_process_status", "shell_process_cancel");
 
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",

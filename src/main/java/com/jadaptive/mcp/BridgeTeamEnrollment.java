@@ -5,12 +5,14 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import com.sshteam.lib.hsm.SshTeamsService;
+
 /** One registry per bridge runtime. Never return the OAuth device code to the MCP client. */
 final class BridgeTeamEnrollment {
-    private record Pending(SshTeamService.Enrollment enrollment, Instant expires) {}
+    private record Pending(SshTeamsService.Enrollment enrollment, Instant expires) {}
     private final Map<String, Pending> registrations = new HashMap<>();
 
-    synchronized Map<String, String> start(SshTeamService.Enrollment enrollment) {
+    synchronized Map<String, String> start(SshTeamsService.Enrollment enrollment) {
         var now = Instant.now();
         registrations.values().removeIf(p -> !now.isBefore(p.expires()));
         if (registrations.size() >= 32) throw new IllegalStateException("Too many pending approvals");

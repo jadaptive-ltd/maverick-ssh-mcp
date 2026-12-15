@@ -10,6 +10,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -27,7 +30,7 @@ class McpToolsetSshConnectGateTest {
                 : Optional.empty();
 
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 gate,
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
@@ -82,7 +85,7 @@ class McpToolsetSshConnectGateTest {
     @Test
     void rejectsUnknownSshConnectionAndHidesUnmanagedTools() throws Exception {
         var attempted = new java.util.concurrent.atomic.AtomicBoolean();
-        try (var runtime = new McpRuntime(new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+        try (var runtime = new McpRuntime(new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 null, McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", null)) {
             runtime.setSshConnectionGate(new SshConnectionGate() {
                 @Override

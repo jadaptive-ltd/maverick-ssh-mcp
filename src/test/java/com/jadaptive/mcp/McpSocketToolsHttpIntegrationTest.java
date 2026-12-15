@@ -11,6 +11,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -24,7 +27,7 @@ class McpSocketToolsHttpIntegrationTest {
     @Test
     void listenerAcceptsAndExchangesDataWithOutboundSocket() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-        		new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+        		new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
@@ -85,7 +88,7 @@ class McpSocketToolsHttpIntegrationTest {
     @Test
     void listenerAcceptTimesOutWhenNoInboundConnectionArrives() throws Exception {
         try (McpRuntime runtime = new McpRuntime(
-        		new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),
+        		new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",

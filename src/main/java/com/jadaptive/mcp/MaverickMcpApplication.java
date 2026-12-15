@@ -4,6 +4,8 @@ import java.nio.file.Path;
 import java.util.concurrent.Callable;
 
 import com.jadaptive.mcp.McpRuntime.Mode;
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -116,7 +118,7 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 ? SimpleToolGate.fromCli(destructivePolicy)
                 : new IniCommandGate(commandPolicyMode, commandPolicyFile == null
                         ? persistentDirectory.resolve("command-policy.ini") : commandPolicyFile);
-        var sshTeamService = new SshTeamService(SshTeamDeviceStore.forPath(persistentDirectory));
+        var sshTeamService = new SshTeamsService(SshTeamsDeviceStore.forPath(persistentDirectory));
         Path oauthDirectory = oauthStateDirectory != null ? oauthStateDirectory
                 : McpStorage.oauthDirectory(persistentDirectory);
         String configuredPolicy = destinationPolicy != null ? destinationPolicy

@@ -1,6 +1,7 @@
 package com.jadaptive.mcp;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -9,8 +10,12 @@ import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentHashMap;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
 
 class ScopedMcpBearerTokensTest {
     @TempDir
@@ -18,7 +23,7 @@ class ScopedMcpBearerTokensTest {
 
     @Test
     void rejectsTheOldStaticTokenAndSeparatesDirectMcpSessions() throws Exception {
-        try (var runtime = new McpRuntime(new SshTeamService(SshTeamDeviceStore.forPath(directory)),
+        try (var runtime = new McpRuntime(new SshTeamsService(SshTeamsDeviceStore.forPath(directory)),
                 null, McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", "legacy-token")) {
             var tokens = new ConcurrentHashMap<String, McpRuntime.DirectBearerAccess>();
             var expires = Instant.now().plusSeconds(600);

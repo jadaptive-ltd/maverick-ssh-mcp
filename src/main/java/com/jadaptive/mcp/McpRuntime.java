@@ -12,6 +12,7 @@ import java.util.function.Predicate;
 import com.jadaptive.mcp.oauth.FormOAuthAuthorizationProvider;
 import com.jadaptive.mcp.oauth.McpOAuthServlet;
 import com.jadaptive.mcp.oauth.OAuthAuthorizationProvider;
+import com.sshteam.lib.hsm.SshTeamsService;
 
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
@@ -42,7 +43,7 @@ public final class McpRuntime implements AutoCloseable {
     }
 
     private final HandleRegistry registry = new HandleRegistry();
-    private final SshTeamService sshTeamService;
+    private final SshTeamsService sshTeamService;
     private final ToolGate toolGate;
     private SshConnectionGate sshConnectionGate;
     private final Mode mode;
@@ -132,23 +133,23 @@ public final class McpRuntime implements AutoCloseable {
     private Server httpServer;
     private McpOAuthServlet oauthServlet;
 
-    McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint) {
+    McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint, System.getenv("MCP_TOKEN"), false,
                 System.getenv("MCP_OAUTH_ISSUER"), null);
     }
 
-    public McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    public McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             boolean debugRequests) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint, System.getenv("MCP_TOKEN"), debugRequests,
                 System.getenv("MCP_OAUTH_ISSUER"), null);
     }
 
-    McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             String mcpToken) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint, mcpToken, false, null, null);
     }
 
-    McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             String mcpToken, boolean debugRequests) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint, mcpToken, debugRequests, null, null);
     }
@@ -157,20 +158,20 @@ public final class McpRuntime implements AutoCloseable {
      * Creates a runtime with a custom HTTP OAuth authorization flow. Passing a
      * provider enables OAuth even when no static MCP token is configured.
      */
-    public McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    public McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             String mcpToken, boolean debugRequests, String oauthIssuer, OAuthAuthorizationProvider oauthProvider) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint,
                 mcpToken, debugRequests, oauthIssuer, oauthProvider, defaultOAuthStateDirectory());
     }
 
-    public McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    public McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             String mcpToken, boolean debugRequests, String oauthIssuer, OAuthAuthorizationProvider oauthProvider,
             Path oauthStateDirectory) {
         this(sshTeamService, toolGate, mode, bindHost, bindPort, endpoint, mcpToken, debugRequests,
                 oauthIssuer, oauthProvider, oauthStateDirectory, updateChecksEnabled(System.getenv("MCP_UPDATE_CHECK")));
     }
 
-    public McpRuntime(SshTeamService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
+    public McpRuntime(SshTeamsService sshTeamService, ToolGate toolGate, Mode mode, String bindHost, int bindPort, String endpoint,
             String mcpToken, boolean debugRequests, String oauthIssuer, OAuthAuthorizationProvider oauthProvider,
             Path oauthStateDirectory, boolean updateChecksEnabled) {
         this.sshTeamService = sshTeamService;

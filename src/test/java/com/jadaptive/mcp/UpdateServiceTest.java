@@ -17,10 +17,12 @@ import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.sun.net.httpserver.HttpServer;
-
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.sshteam.lib.hsm.SshTeamsDeviceStore;
+import com.sshteam.lib.hsm.SshTeamsService;
+import com.sun.net.httpserver.HttpServer;
 
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -148,7 +150,7 @@ class UpdateServiceTest {
         Files.writeString(dataDirectory.resolve("maverick-ssh-mcp-available-version.json"),
                 "{\"version\":\"0.9.0-85\"}");
         try (McpRuntime runtime = new McpRuntime(
-                new SshTeamService(SshTeamDeviceStore.forPath(dataDirectory)),
+                new SshTeamsService(SshTeamsDeviceStore.forPath(dataDirectory)),
                 new DumbToolGate(),
                 McpRuntime.Mode.HTTP,
                 "127.0.0.1",
