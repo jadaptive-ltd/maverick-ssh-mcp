@@ -181,6 +181,35 @@ An MCP handle registry resource is available at `mcp://maverick/handles`.
 
 ExpectShell methods in `StandardGatedTool` are retained for compatibility, but the current `McpToolset` does not register `expect_*` tools. Older tool names or counts should not be used as current capability claims.
 
+### Secure interactive input
+
+For Google Cloud login, open a top-level shell and call `shell_exec` with
+`secureInput: true` and the exact command `gcloud auth login --no-launch-browser`
+or `~/google-cloud-sdk/bin/gcloud auth login --no-launch-browser`. The server
+runs the command in a separate SSH exec channel without a PTY. It starts in the
+remote user's default environment, independently of the open terminal.
+
+Call `shell_request_input` with the returned `processHandle`. Google sign-in
+links are detected automatically. Open the interaction page, check the SSH
+destination, command and link origin, then enter the code there. The remote
+command receives the response and can use the resulting Google credentials.
+Only do this on a host and account you trust.
+
+The response is one masked line of up to 512 characters. Choose `eol` from
+`LF` (default), `CR`, `CRLF` or `NONE`. The request lasts 5–300 seconds
+(`timeoutSeconds`, default 300), capped by the server interaction timeout.
+Poll `ssh_auth_status` using the request ID. After `delivered`, check
+`shell_process_status` for the command exit code. Both output streams are
+withheld after submission to prevent echo. Cancellation and expiry close
+the dedicated channel. Ordinary terminals cannot receive secure responses.
+
+Administrators can configure additional exact, single-line commands in
+`MAVERICK_INPUT_COMMANDS` and permitted HTTPS hostnames in
+`MAVERICK_INPUT_LINK_HOSTS`, one entry per line. Choose trusted executables
+that read a single value from stdin. Never allow a command interpreter.
+Optional `links` entries contain a `label` and a `url` printed by the process.
+The existing command policy still applies.
+
 ### Ephemeral SSH Certificates
 
 Give AI access to your infrastructure without relying on long-lived SSH keys.

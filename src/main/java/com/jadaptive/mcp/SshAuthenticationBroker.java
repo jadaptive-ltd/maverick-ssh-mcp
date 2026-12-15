@@ -186,6 +186,49 @@ final class SshAuthenticationBroker implements AutoCloseable {
         return request;
     }
 
+    synchronized Request startInput(String owner, String host, int port, String username, String fingerprint,
+            ShellInput specification, ManagedShellProcess process) {
+        if (closed || provider == null || requests.size() >= 256 || !slots.tryAcquire())
+            throw new IllegalStateException("Secure interaction unavailable");
+        var request = new Request(owner, host, port, username);
+        request.verifiedHost(fingerprint);
+        request.input = specification.prompt();
+        long ttl = Math.min(lifetime.toMillis(), specification.timeoutSeconds() * 1000L);
+        request.deadline = Instant.now().plusMillis(ttl);
+        try {
+            process.reserveInput(request);
+        } catch (RuntimeException failure) {
+            slots.release();
+            throw failure;
+        }
+        request.abort = process::cancelInput;
+        requests.put(request.id, request);
+        workers.submit(() -> {
+            try {
+                String answer = request.request("shell-input", List.of(specification.label())).getFirst();
+                synchronized (request) {
+                    if (!"processing".equals(request.status) || !Instant.now().isBefore(request.deadline)) {
+                        request.fail("expired");
+                        return;
+                    }
+                    process.deliver(request, answer, specification.eol());
+                    request.status = "delivered";
+                    request.abort = null;
+                    request.notifyAll();
+                }
+            } catch (Exception failure) {
+                request.fail("failed");
+            } finally {
+                slots.release();
+            }
+        });
+        timer.schedule(() -> {
+            request.fail("expired");
+            timer.schedule(() -> requests.remove(request.id, request), 30, TimeUnit.SECONDS);
+        }, ttl, TimeUnit.MILLISECONDS);
+        return request;
+    }
+
     Request get(String id, String owner) {
         var request = requests.get(id);
         if (request != null && request.owner.equals(owner)) return request;
@@ -222,7 +265,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private final String host;
         private final int port;
         private final String username;
-        private final Instant deadline = Instant.now().plus(lifetime);
+        private InteractionProvider.InputPrompt input;
+        private Instant deadline = Instant.now().plus(lifetime);
         private String status = "processing";
         private String fingerprint = "";
         private String presentedFingerprint = "";
@@ -399,7 +443,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             }
             return new InteractionProvider.Challenge(id, challenge, (awaiting() && rounds == 1 ? "authentication_required" : status),
                     method, host, port, username, isHostKeyMethod(method) ? presentedFingerprint : fingerprint,
-                    deadline, fields, retention, saveFailed);
+                    deadline, fields, retention, saveFailed, input);
         }
 
         synchronized boolean answerFields(String challenge, Map<String, String> values,
@@ -429,6 +473,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         synchronized Map<String, Object> publicStatus() {
             var values = new LinkedHashMap<String, Object>();
             values.put("status", awaiting() ? (rounds == 1 ? "authentication_required" : status) : status);
+            if (input != null) values.put("delivered", "delivered".equals(status));
             values.put("requestId", id);
             values.put("host", host);
             values.put("port", port);
@@ -458,6 +503,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 values.put("message", "Show the user the approval link or instructions immediately. Only the user can approve. "
                         + "Poll ssh_auth_status automatically at pollAfterSeconds intervals without waiting for a chat reply. "
                         + "Stop on expiry, cancellation, failure or unavailable request. On authenticated, call ssh_auth_complete once.");
+                if (input != null) values.put("message", "Show the secure input link. Never request input in chat. Poll ssh_auth_status until delivered or terminal failure, then check shell_process_status.");
             } else if ("processing".equals(status)) {
                 values.put("message", "The SSH operation is still running. Poll ssh_auth_status automatically after pollAfterSeconds while pending.");
             }

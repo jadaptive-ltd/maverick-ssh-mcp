@@ -43,9 +43,20 @@ public interface InteractionProvider {
 
     record Field(String id, String label, boolean masked) {}
 
+    record Link(String label, String url) {}
+    record InputPrompt(String title, String description, String command, String eol, List<Link> links) {
+        public InputPrompt { links = List.copyOf(links); }
+    }
+
     record Challenge(String requestId, String challengeId, String status, String method,
             String host, int port, String username, String hostFingerprint, Instant expiresAt,
-            List<Field> fields, List<Retention> retentionOptions, boolean saveFailed) {
+            List<Field> fields, List<Retention> retentionOptions, boolean saveFailed, InputPrompt input) {
+        public Challenge(String requestId, String challengeId, String status, String method,
+                String host, int port, String username, String hostFingerprint, Instant expiresAt,
+                List<Field> fields, List<Retention> retentionOptions, boolean saveFailed) {
+            this(requestId, challengeId, status, method, host, port, username, hostFingerprint,
+                    expiresAt, fields, retentionOptions, saveFailed, null);
+        }
         public Challenge {
             fields = List.copyOf(fields);
             retentionOptions = List.copyOf(retentionOptions);

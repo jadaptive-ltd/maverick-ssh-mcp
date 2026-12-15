@@ -30,7 +30,7 @@ final class IniCommandGate implements ToolGate {
     private static final Set<String> COMMANDS = Set.of("ssh_exec", "shell_exec", "shell_execute_and_output",
             "shell_exec_with_password_prompt", "shell_open_child");
     private static final Set<String> SESSION_TOOLS = Set.of("ssh_status", "ssh_close", "shell_open",
-            "shell_status", "shell_close", "shell_process_read", "shell_process_status", "shell_process_cancel",
+            "shell_status", "shell_close", "shell_process_read", "shell_process_status", "shell_process_cancel", "shell_request_input",
             "sshteam_register", "sshteam_status", "sshteam_register_poll", "sshteam_revoke_device");
 
     private static final Pattern IPV6_HEADER = Pattern.compile(

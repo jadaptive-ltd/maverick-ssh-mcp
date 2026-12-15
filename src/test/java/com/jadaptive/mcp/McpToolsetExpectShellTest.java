@@ -26,7 +26,7 @@ class McpToolsetExpectShellTest {
     void advertisesShellAndProcessToolsWithoutRawOrExpectTools() throws Exception {
         Set<String> expected = Set.of("shell_open", "shell_close", "shell_status", "shell_exec",
                 "shell_execute_and_output", "shell_exec_with_password_prompt", "shell_open_child",
-                "shell_process_read", "shell_process_write", "shell_process_status", "shell_process_cancel");
+                "shell_request_input", "shell_process_read", "shell_process_write", "shell_process_status", "shell_process_cancel");
 
         try (McpRuntime runtime = new McpRuntime(
                 new SshTeamService(SshTeamDeviceStore.forPath(tempDir)),

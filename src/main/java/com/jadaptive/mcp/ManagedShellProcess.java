@@ -1,6 +1,8 @@
 package com.jadaptive.mcp;
 
 import com.sshtools.client.shell.ShellProcess;
+import com.sshtools.client.SessionChannelNG;
+import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
@@ -22,6 +24,103 @@ final class ManagedShellProcess {
     private Integer exitCode;
     private long ended;
     private boolean truncated;
+    interface Dedicated {
+        java.io.InputStream stdout();
+        java.io.InputStream stderr();
+        java.io.OutputStream stdin();
+        boolean isClosed();
+        int exitCode();
+        void close();
+    }
+    private Dedicated dedicated;
+    private String command;
+    private SshAuthenticationBroker.Request input;
+    private boolean delivered;
+    private boolean suppress;
+    private final StringBuilder transcript = new StringBuilder();
+
+    // A dedicated exec channel has no parent command interpreter to receive late stdin.
+    void startDedicated(SessionChannelNG channel, String command) throws IOException {
+        startDedicated(new Dedicated() {
+            public java.io.InputStream stdout() { return channel.getInputStream(); }
+            public java.io.InputStream stderr() { return channel.getStderrStream(); }
+            public java.io.OutputStream stdin() { return channel.getOutputStream(); }
+            public boolean isClosed() { return channel.isClosed(); }
+            public int exitCode() { return channel.getExitCode(); }
+            public void close() { channel.close(); }
+        }, command);
+    }
+
+    synchronized boolean acceptsSecureInput() {
+        return dedicated != null && ended == 0 && !dedicated.isClosed() && !delivered && input == null;
+    }
+
+    void startDedicated(Dedicated channel, String command) throws IOException {
+        synchronized (this) {
+            if (ended != 0) throw new IOException("Process closed");
+            dedicated = channel;
+            this.command = command;
+            state = "running";
+        }
+        var err = Thread.startVirtualThread(() -> drain(channel.stderr()));
+        Thread.startVirtualThread(() -> {
+            try {
+                drain(channel.stdout());
+                err.join();
+                while (active() && !channel.isClosed()) Thread.sleep(20);
+                finish("exited", channel.exitCode());
+            } catch (Exception failure) {
+                finish("failed", null);
+            }
+        });
+    }
+
+    private void drain(java.io.InputStream stream) {
+        try {
+            var reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
+            char[] data = new char[4096];
+            for (int n; (n = reader.read(data)) != -1;) append(new String(data, 0, n));
+        } catch (IOException failure) { finish("failed", null); }
+    }
+
+    synchronized ShellInput specification(Map<String,Object> args) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (acceptsSecureInput() && ShellInput.google(command)
+                && !ShellInput.googleLinkReady(transcript.toString())) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new IllegalStateException("Waiting for Google sign-in URL");
+            TimeUnit.NANOSECONDS.timedWait(this, remaining);
+        }
+        return ShellInput.parse(args, command, transcript.toString());
+    }
+
+    synchronized void reserveInput(SshAuthenticationBroker.Request request) {
+        if (!acceptsSecureInput())
+            throw new IllegalStateException("No available secure input channel");
+        input = request;
+    }
+
+    synchronized void deliver(SshAuthenticationBroker.Request request, String value, ShellInput.Eol eol) throws IOException {
+        if (ended != 0 || dedicated == null || dedicated.isClosed() || input != request || delivered)
+            throw new IOException("Input request no longer active");
+        if (value.isEmpty() || value.length() > 512 || value.chars().anyMatch(Character::isISOControl))
+            throw new IOException("Expected single-line input");
+        byte[] bytes = (value + eol.suffix).getBytes(StandardCharsets.UTF_8);
+        try {
+            // Suppress both streams before writing. Remote programs may echo transformed input.
+            suppress = true;
+            var stdin = dedicated.stdin();
+            stdin.write(bytes);
+            stdin.flush();
+            delivered = true;
+            input = null;
+        } finally {
+            java.util.Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    void cancelInput() { finish("cancelled", null); }
+
 
     ManagedShellProcess(String shellHandle, String terminal, Runnable release) {
         this.shellHandle = shellHandle;
@@ -76,6 +175,12 @@ final class ManagedShellProcess {
 
     private synchronized void append(String data) {
         if (ended != 0) return;
+        if (dedicated != null) {
+            if (suppress) return;
+            transcript.append(data);
+            notifyAll();
+            if (transcript.length() > OUTPUT_LIMIT) transcript.delete(0, transcript.length() - OUTPUT_LIMIT);
+        }
         int overflow = output.length() + data.length() - OUTPUT_LIMIT;
         if (overflow > 0) {
             output.delete(0, overflow);
@@ -90,6 +195,17 @@ final class ManagedShellProcess {
         exitCode = code;
         ended = System.nanoTime();
         process = null;
+        if (dedicated != null) {
+            var channel = dedicated;
+            dedicated = null;
+            var pending = input;
+            input = null;
+            transcript.setLength(0);
+            Thread.startVirtualThread(() -> {
+                if (pending != null) pending.fail("cancelled");
+                channel.close();
+            });
+        }
         release.run();
         notifyAll();
     }
@@ -131,6 +247,11 @@ final class ManagedShellProcess {
             }
             result.put("status", status);
             result.put("active", ended == 0);
+            if (command != null) {
+                result.put("secureInput", true);
+                result.put("inputDelivered", delivered);
+                result.put("outputSuppressed", suppress);
+            }
             if (exitCode != null) {
                 result.put("exitCode", exitCode);
                 result.put("succeeded", exitCode == 0);
@@ -148,6 +269,10 @@ final class ManagedShellProcess {
     }
 
     synchronized boolean interrupt() {
+        if (dedicated != null) {
+            finish("cancelled", null);
+            return true;
+        }
         if (process == null || !process.isActive()) return false;
         try {
             var out = process.getOutputStream();

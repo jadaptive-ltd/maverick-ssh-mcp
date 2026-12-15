@@ -246,9 +246,9 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use secureInput=true for approved single-input commands on a fresh non-PTY exec channel (no inherited cwd). Then use shell_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"secureInput":{"type":"boolean","default":false},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec")));
 
@@ -275,6 +275,20 @@ final class McpToolset {
                 {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{"processHandle":{"type":"string"},"maxChars":{"type":"integer","minimum":2,"maximum":65536},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_read")));
+
+        spec.toolCall(tool("shell_request_input", "Request one masked line directly from the user for a running secureInput process. Show only the returned approval URL. Never request secrets in chat. Google Cloud login links come from the command. Poll ssh_auth_status until delivered, then check shell_process_status for exit code. Output after submission is withheld.",
+                """
+                {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
+                  "processHandle":{"type":"string"},"title":{"type":"string","maxLength":100},
+                  "description":{"type":"string","maxLength":512},"inputLabel":{"type":"string","maxLength":100},
+                  "links":{"type":"array","maxItems":3,"items":{"type":"object","required":["label","url"],"additionalProperties":false,
+                    "properties":{"label":{"type":"string","maxLength":80},"url":{"type":"string","maxLength":4096}}}},
+                  "sensitive":{"type":"boolean","enum":[true]},"eol":{"type":"string","enum":["NONE","LF","CR","CRLF"],"default":"LF"},
+                  "timeoutSeconds":{"type":"integer","minimum":5,"maximum":300},"confirm":{"type":"boolean"}}}
+                """),
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
+                        args -> requestInput(args, registry, authentication, exchange.sessionId(),
+                                exchange.getClientInfo() == null ? null : exchange.getClientInfo().name())));
 
         spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
                 """
@@ -1230,6 +1244,14 @@ final class McpToolset {
         if ((child || withPassword) && (broker == null || ssh == null || context.identity() == null)) {
             return error("A verified SSH connection and local interaction provider are required.");
         }
+        if (args.containsKey("secureInput") && !(args.get("secureInput") instanceof Boolean)) {
+            return error("secureInput must be a boolean.");
+        }
+        boolean isolated = operation.equals("shell_exec") && Boolean.TRUE.equals(args.get("secureInput"));
+        if (isolated && (broker == null || ssh == null || registry.nestedExpectShell(handle)
+                || command.length() > 512 || command.indexOf('\t') >= 0 || !ShellInput.allowed(command))) {
+            return error("Secure input requires a configured command, a top-level shell and an interaction provider.");
+        }
         Runnable release = registry.reserveElevation(terminal);
         Runnable close = () -> {
             try { registry.closeShell(terminal); } finally { release.run(); }
@@ -1243,6 +1265,19 @@ final class McpToolset {
             return error("Shell process capacity reached.");
         }
         try {
+            if (isolated) {
+                SessionChannelNG channel = ssh.openSessionChannel(30_000, false);
+                try {
+                    if (!channel.executeCommand(command).waitFor(30_000).isDoneAndSuccess())
+                        throw new IOException("Exec channel failed");
+                    process.startDedicated(channel, command);
+                } catch (Exception failed) {
+                    channel.close();
+                    process.finish("failed", null);
+                    return error("Could not start isolated command.");
+                }
+                return ok(process.view(processHandle, 0));
+            }
             if (!child && !withPassword) {
                 process.start(shell.executeCommand(command, false, false), null, close);
                 if (blocking) process.await(timeout);
@@ -1298,6 +1333,27 @@ final class McpToolset {
         } catch (Exception failure) {
             close.run();
             return error("Could not run the command on this shell.");
+        }
+    }
+
+    private static McpSchema.CallToolResult requestInput(Map<String,Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, String owner, String source) {
+        var process = registry.process(stringArg(args, "processHandle", true));
+        var context = registry.executionContext(args).orElse(null);
+        if (process == null || broker == null || owner == null || context == null || context.identity() == null
+                || context.sshHandle() == null) return error("A live secureInput process is required.");
+        var ssh = registry.ssh(context.sshHandle()).orElse(null);
+        if (ssh == null || !ssh.isAuthenticated()) return error("SSH session unavailable.");
+        try {
+            var input = process.specification(args).requestedBy(source);
+            var request = broker.startInput(owner, ssh.getHost(), ssh.getPort(), context.identity(),
+                    ssh.getConnection().getHostKey().getFingerprint(), input, process);
+            return ok(request.initial());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return error("Secure input interrupted.");
+        } catch (Exception invalid) {
+            return error("Secure input unavailable. Check the process, options and links. For Google login wait for the command to print its URL.");
         }
     }
 

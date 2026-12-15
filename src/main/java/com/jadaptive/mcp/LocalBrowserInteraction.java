@@ -69,6 +69,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
         switch (request.status()) {
             case "authentication_required", "additional_interaction_required" -> form(tx, request);
             case "processing" -> page(tx, Status.OK, "<p>Checking your response…</p>", true);
+            case "delivered" -> page(tx, Status.OK, "<p>Input delivered. Check the command result in your client.</p>", false);
             case "authenticated" -> page(tx, Status.OK,
                     (request.saveFailed() ? "<p>Authentication completed, but the credential could not be saved.</p>"
                             : "<p>Authentication completed.</p>")
@@ -140,6 +141,19 @@ final class LocalBrowserInteraction implements AutoCloseable {
                 .append("</td></tr><tr><td>Username</td><td>").append(escape(request.username()))
                 .append("</td></tr><tr><td>Host key fingerprint</td><td>").append(escape(request.hostFingerprint()))
                 .append("</td></tr>");
+        if (request.input() != null) {
+            var input = request.input();
+            html.append("<tr><td>Command</td><td>").append(escape(input.command()))
+                    .append("</td></tr><tr><td>Line ending</td><td>").append(escape(input.eol()))
+                    .append("</td></tr><tr><td colspan=\"2\">").append(escape(input.description())).append("</td></tr>");
+            for (var link : input.links()) {
+                var uri = java.net.URI.create(link.url());
+                if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) continue;
+                html.append("<tr><td>").append(escape(uri.getHost()))
+                        .append("</td><td><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"")
+                        .append(escape(link.url())).append("\">").append(escape(link.label())).append(" ↗</a></td></tr>");
+            }
+        }
         if (IniCommandGate.APPROVAL.equals(request.method())) {
             html.append("<tr><td colspan=\"2\">").append(escape(request.fields().getFirst().label()))
                     .append("</td></tr><tr><td><label for=\"field-1\">")
@@ -187,7 +201,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
             }
             html.append("</tbody></table><button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
         }
-        var heading = !choices.isEmpty() ? "Host Key Verification"
+        var heading = request.input() != null ? escape(request.input().title()) : !choices.isEmpty() ? "Host Key Verification"
                 : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "SSH Authentication";
         page(tx, Status.OK, html.append("</form>").toString(), false, heading);
     }
