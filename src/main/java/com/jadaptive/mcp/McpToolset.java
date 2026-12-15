@@ -508,19 +508,34 @@ final class McpToolset {
                     connection.close();
                     return error("SSH authentication failed.");
                 }
-                return ok(sshConnectPayload(registry, connection, false, false, false));
+                return ok(sshConnectPayload(registry, admit(gate, target, connection), false, false, false));
             }
             var request = broker.start(owner, destination, destinationPort, username, interaction ->
-                    MaverickSshAuthentication.connect(builder, destination, destinationPort,
-                            target, teams, interaction, idleTimeout));
+                    admit(gate, target, MaverickSshAuthentication.connect(builder, destination, destinationPort,
+                            target, teams, interaction, idleTimeout)));
             request.initial();
             return ok(request.complete(registry));
+        } catch (ToolPermissionDenied denied) {
+            return error(denied.getMessage());
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return error("SSH connection request interrupted.");
         } catch (Exception exception) {
             return error("SSH connection denied or failed. Check local policy and known_hosts.");
         }
+    }
+
+    private static SshClient admit(SshConnectionGate gate, SshConnectionGate.Target target, SshClient client)
+            throws Exception {
+        if (gate != null && client.isAuthenticated()) {
+            try {
+                gate.authenticated(target, client);
+            } catch (Exception denied) {
+                client.close();
+                throw denied;
+            }
+        }
+        return client;
     }
 
     private static McpSchema.CallToolResult authenticationResult(SshAuthenticationBroker broker,

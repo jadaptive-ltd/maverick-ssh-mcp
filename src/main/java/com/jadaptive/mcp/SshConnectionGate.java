@@ -5,6 +5,9 @@ package com.jadaptive.mcp;
 public interface SshConnectionGate {
     Target authorize(String host, Integer port, String username) throws ToolPermissionDenied;
 
+    /** Recheck after authentication, before exposing the connection to a caller. */
+    default void authenticated(Target target, com.sshtools.client.SshClient client) throws Exception {}
+
     /** Whether to expose tools that open arbitrary sockets or transfer local files. */
     default boolean allowsUnmanagedIo() {
         return true;

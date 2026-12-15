@@ -14,6 +14,13 @@ import tools.jackson.databind.node.ArrayNode;
 public final class SshServerAccess implements SshConnectionGate {
     private final LocalAccessStore store;
     private final java.util.function.Supplier<SshDestinationPolicy> policy;
+    /** Optional endpoint controls shared by Open access and resolved account aliases. */
+    public interface Inventory {
+        void check(String host, int port) throws ToolPermissionDenied;
+        void authenticated(String host, int port, com.sshtools.client.SshClient client) throws Exception;
+    }
+
+    private final Inventory inventory;
     private String original;
     private final ObjectMapper mapper = new ObjectMapper();
     private SoftwareEncryptionProvider encryption;
@@ -23,6 +30,12 @@ public final class SshServerAccess implements SshConnectionGate {
     }
 
     public SshServerAccess(LocalAccessStore store, java.util.function.Supplier<SshDestinationPolicy> policy) {
+        this(store, policy, null);
+    }
+
+    public SshServerAccess(LocalAccessStore store, java.util.function.Supplier<SshDestinationPolicy> policy,
+            Inventory inventory) {
+        this.inventory = inventory;
         this.store = store;
         this.policy = java.util.Objects.requireNonNull(policy);
     }
@@ -59,6 +72,7 @@ public final class SshServerAccess implements SshConnectionGate {
                 throw new IllegalArgumentException("Alias must use the same host and port with a distinct username.");
             }
         }
+        if (inventory != null) inventory.check(host, port);
         var entry = entries.addObject().put("id", java.util.UUID.randomUUID().toString()).put("alias", alias).put("host", host)
                 .put("port", port).put("username", username);
         var credentials = mapper.createObjectNode();
@@ -95,6 +109,18 @@ public final class SshServerAccess implements SshConnectionGate {
     }
 
     public synchronized Target authorize(String alias, Integer port, String username, java.util.Set<String> grants)
+            throws ToolPermissionDenied {
+        var target = resolve(alias, port, username, grants);
+        if (inventory != null) inventory.check(target.host(), target.port());
+        return target;
+    }
+
+    @Override
+    public synchronized void authenticated(Target target, com.sshtools.client.SshClient client) throws Exception {
+        if (inventory != null) inventory.authenticated(target.host(), target.port(), client);
+    }
+
+    private Target resolve(String alias, Integer port, String username, java.util.Set<String> grants)
             throws ToolPermissionDenied {
         SshDestinationPolicy selected = policy.get();
         if (selected == SshDestinationPolicy.OPEN) {

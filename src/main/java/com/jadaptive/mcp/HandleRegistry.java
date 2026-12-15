@@ -117,7 +117,14 @@ public final class HandleRegistry implements Closeable {
     private final ConcurrentMap<String, String> expectShellPrivilegeHops = new ConcurrentHashMap<>();
 
     String registerSsh(SshClient client) {
-        return put(sshClients, client, "ssh");
+        String id = put(sshClients, client, "ssh");
+        var connection = client.getConnection();
+        if (connection != null && connection.getDisconnectFuture() != null) {
+            connection.getDisconnectFuture().addFutureListener(done -> {
+                if (sshClients.containsKey(id)) java.util.concurrent.CompletableFuture.runAsync(() -> closeSsh(id));
+            });
+        }
+        return id;
     }
 
     String registerShell(SessionChannelNG channel) {
@@ -368,6 +375,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     boolean closeSsh(String id) {
+        closeOwned(sftpSshOwners, id, this::closeSftp);
         closeOwned(shellSshOwners, id, this::closeShell);
         return closeAndRemove(sshClients, id);
     }
@@ -396,6 +404,9 @@ public final class HandleRegistry implements Closeable {
     }
 
     boolean closeSftp(String id) {
+        sftpAuditContexts.forEach((file, context) -> {
+            if (id.equals(context.sftpHandle())) closeSftpFile(file);
+        });
         sftpSshOwners.remove(id);
         return closeAndRemove(sftpClients, id);
     }

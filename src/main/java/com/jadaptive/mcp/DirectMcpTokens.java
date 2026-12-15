@@ -115,6 +115,12 @@ public final class DirectMcpTokens {
                 }
 
                 @Override
+                public void authenticated(Target target, com.sshtools.client.SshClient client) throws Exception {
+                    if (!active(id)) throw new ToolPermissionDenied("Direct MCP token is inactive");
+                    sshServers.authenticated(target, client);
+                }
+
+                @Override
                 public boolean allowsUnmanagedIo() {
                     return false;
                 }
