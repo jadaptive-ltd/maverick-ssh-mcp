@@ -249,6 +249,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.5.2</version>
+                <configuration>
+                    <!-- Embedded SSH servers and providers retain process-wide state. -->
+                    <reuseForks>false</reuseForks>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -900,7 +904,7 @@
                         <executions>
                             <execution>
                                 <id>macos-sign-maverick-mcp-native</id>
-                                <phase>package</phase>
+                                <phase>prepare-package</phase>
                                 <goals>
                                     <goal>sign</goal>
                                 </goals>
@@ -989,40 +993,23 @@
                                             <arg value="/Applications/MaverickSSHMCP.app/Contents/MacOS/maverick-auth" />
                                             <arg value="${project.build.directory}/macos-root/usr/local/bin/maverick-auth" />
                                         </exec>
+                                        <exec executable="pkgbuild" failonerror="true">
+                                            <arg value="--root"/>
+                                            <arg value="${project.build.directory}/macos-root"/>
+                                            <arg value="--identifier"/>
+                                            <arg value="com.jadaptive.maverick.sshmcp"/>
+                                            <arg value="--version"/>
+                                            <arg value="${product.version}-${build.number}"/>
+                                            <arg value="--install-location"/>
+                                            <arg value="/"/>
+                                            <arg value="${project.build.directory}/media/maverick-ssh-mcp-${build.os}_${product.version}-${build.number}.pkg"/>
+                                        </exec>
                                     </target>
                                 </configuration>
                             </execution>
                         </executions>
                     </plugin>
 
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>exec-maven-plugin</artifactId>
-                        <executions>
-                            <execution>
-                                <id>maverick-ssh-mcp-cli-macos-pkg</id>
-                                <phase>package</phase>
-                                <goals>
-                                    <goal>exec</goal>
-                                </goals>
-                                <configuration>
-                                    <executable>pkgbuild</executable>
-                                    <arguments>
-                                        <argument>--root</argument>
-                                        <argument>${project.build.directory}/macos-root</argument>
-                                        <argument>--identifier</argument>
-                                        <argument>com.jadaptive.maverick.sshmcp</argument>
-                                        <argument>--version</argument>
-                                        <argument>${product.version}-${build.number}</argument>
-                                        <argument>--install-location</argument>
-                                        <argument>/</argument>
-                                        <argument>${project.build.directory}/media/maverick-ssh-mcp-${build.os}_${product.version}-${build.number}.pkg</argument>
-                                    </arguments>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                    
                 </plugins>
             </build>
         </profile>
