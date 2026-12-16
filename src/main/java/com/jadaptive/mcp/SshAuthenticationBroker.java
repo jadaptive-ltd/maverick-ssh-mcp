@@ -76,10 +76,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
     private final Map<CredentialContext, CachedCredential> credentials = new LinkedHashMap<>();
 
-    private record CredentialContext(String host, int port, String username, String fingerprint, String identity) {}
+    record CredentialContext(String host, int port, String username, String fingerprint, String identity) {}
     private record CachedCredential(String id, char[] value) {}
 
-    private Map<String, Object> metadata(String id, CredentialContext context, String retention) {
+    static Map<String, Object> metadata(String id, CredentialContext context, String retention) {
         return Map.of("id", id, "host", context.host(), "port", context.port(),
                 "username", context.username(), "identity", context.identity(), "method",
                 context.identity().isEmpty() ? "password" : "passphrase", "retention", retention);
@@ -611,8 +611,12 @@ final class SshAuthenticationBroker implements AutoCloseable {
     }
 
     private String vaultId(CredentialContext context) {
-        return vault.id(JSON.writeValueAsString(List.of(context.host(), context.port(), context.username(),
-                context.fingerprint(), context.identity())));
+        return vault.id(vaultContext(context));
+    }
+
+    static String vaultContext(CredentialContext context) {
+        return JSON.writeValueAsString(List.of(context.host(), context.port(), context.username(),
+                context.fingerprint(), context.identity()));
     }
 
     private static boolean isHostKeyMethod(String method) {

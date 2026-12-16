@@ -223,7 +223,7 @@ final class LocalInteractionProvider implements AutoCloseable {
         }
     }
 
-    private static Map<String, Object> form(InteractionProvider.Challenge challenge) {
+    static Map<String, Object> form(InteractionProvider.Challenge challenge) {
         var form = new java.util.LinkedHashMap<String, Object>();
         if (challenge.input() != null) form.put("input", challenge.input());
         form.put("requestId", challenge.requestId());

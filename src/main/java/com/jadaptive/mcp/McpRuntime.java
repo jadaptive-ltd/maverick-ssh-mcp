@@ -400,7 +400,7 @@ public final class McpRuntime implements AutoCloseable {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    private static McpJsonMapper createJsonMapper() {
+    static McpJsonMapper createJsonMapper() {
         return ServiceLoader.load(McpJsonMapperSupplier.class)
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("No McpJsonMapperSupplier found on classpath."))

@@ -26,6 +26,6 @@ module com.jadaptive.mcp {
 	uses McpToolsetExtensions;
 	uses SshTeamServiceExtension;
 	
-	opens com.jadaptive.mcp to info.picocli;
+	opens com.jadaptive.mcp to info.picocli, tools.jackson.databind;
     uses com.jadaptive.mcp.InteractionProvider;
 }

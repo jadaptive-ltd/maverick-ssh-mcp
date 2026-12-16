@@ -19,6 +19,42 @@ class SshTeamDeviceStoreTest {
     Path tempDir;
 
     @Test
+    void verifiesProductionStoreCheck() throws Exception {
+        TeamsStoreCheck.run();
+    }
+
+    @Test
+    void nativeBindingsFollowTheInstalledDeviceStore() throws Exception {
+        try (var input = getClass().getResourceAsStream(
+                "/META-INF/native-image/com.jadaptive/maverick-mcp/reachability-metadata.json")) {
+            org.junit.jupiter.api.Assertions.assertNotNull(input);
+            var metadata = new tools.jackson.databind.ObjectMapper().readTree(input).path("reflection");
+            var bindings = new java.util.HashMap<String, tools.jackson.databind.JsonNode>();
+            for (var entry : metadata) bindings.put(entry.path("type").asString(), entry);
+            for (var type : com.sshteam.lib.hsm.AbstractDeviceStore.class.getDeclaredClasses()) {
+                var fields = new java.util.HashSet<String>();
+                for (var field : type.getDeclaredFields()) {
+                    if (field.isAnnotationPresent(com.fasterxml.jackson.annotation.JsonProperty.class)) {
+                        fields.add(field.getName());
+                    }
+                }
+                if (fields.isEmpty()) continue;
+                var entry = bindings.get(type.getName());
+                org.junit.jupiter.api.Assertions.assertNotNull(entry, type.getName());
+                for (var field : entry.path("fields")) fields.remove(field.path("name").asString());
+                assertTrue(fields.isEmpty(), () -> type.getName() + " missing " + fields);
+                boolean creator = false;
+                for (var method : entry.path("methods")) {
+                    if ("<init>".equals(method.path("name").asString())
+                            && method.path("parameterTypes").isArray()
+                            && method.path("parameterTypes").isEmpty()) creator = true;
+                }
+                assertTrue(creator, type.getName());
+            }
+        }
+    }
+
+    @Test
     void migratesLegacyEnrollmentAndDeviceIdentityTogether() throws Exception {
         Path legacy = tempDir.resolve(".sshteam-mcp");
         var enrolled = SshTeamsDeviceStore.forPath(legacy);

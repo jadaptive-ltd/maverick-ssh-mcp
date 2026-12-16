@@ -1,0 +1,168 @@
+package com.jadaptive.mcp;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Map;
+import tools.jackson.databind.ObjectMapper;
+
+final class AccessJsonCheck {
+    private AccessJsonCheck() {}
+
+    static void run() throws Exception {
+        Path root = Files.createTempDirectory("maverick-access-json-");
+        try {
+            var mapper = new ObjectMapper();
+            var instance = MaverickAuth.decodeInstance("""
+                    {"pid":123,"startedAt":"2030-01-01T00:00:00Z","id":"local","port":7693}
+                    """);
+            require(instance.path("pid").asLong() == 123 && instance.path("port").asInt() == 7693,
+                    "local authentication instance");
+            var store = new FileLocalAccessStore(root.resolve("access"));
+            var servers = new SshServerAccess(store, () -> SshDestinationPolicy.STRICT);
+            servers.add(mapper.readTree("""
+                    {"alias":"Build","host":"ssh.example.invalid","port":2222,
+                     "username":"fixture","password":"synthetic-password",
+                     "privateKey":null,"passphrase":"synthetic-passphrase"}
+                    """));
+            var listed = servers.list();
+            require(listed.size() == 1, "account count");
+            var account = listed.getFirst();
+            String grant = (String) account.get("id");
+            require(grant.matches("[0-9a-f-]{36}") && "build".equals(account.get("alias"))
+                    && Boolean.TRUE.equals(account.get("hasCredentials")), "account shape");
+
+            var reopenedServers = new SshServerAccess(new FileLocalAccessStore(root.resolve("access")));
+            var target = reopenedServers.authorize("BUILD", 2222, "fixture", java.util.Set.of(grant));
+            require("ssh.example.invalid".equals(target.host()) && "synthetic-password".equals(target.password())
+                    && "synthetic-passphrase".equals(target.passphrase()) && target.privateKey() == null,
+                    "encrypted account reopen");
+            String persisted = store.read(LocalAccessStore.Section.SSH_SERVERS);
+            require(!persisted.contains("synthetic-password") && !persisted.contains("synthetic-passphrase")
+                    && mapper.readTree(persisted).isArray(), "encrypted account representation");
+
+            var tokens = new DirectMcpTokens(store, reopenedServers);
+            String secret = tokens.create(mapper.readTree("""
+                    {"name":"CI fixture","days":30,"grants":["GRANT"]}
+                    """.replace("GRANT", grant)));
+            var summary = mapper.readTree(LocalAccessCommand.tokenSummary(mapper, reopenedServers, tokens));
+            require("fixture@build".equals(summary.at("/0/allowedAccounts/0").asText()), "CLI grants");
+            var access = tokens.authenticate(secret);
+            require(access != null && java.util.Set.of(grant).equals(tokens.list().getFirst().get("grants")),
+                    "token authentication");
+            require("ssh.example.invalid".equals(
+                    access.gate().authorize("build", 2222, "fixture").host()), "token grant gate");
+            require(tokens.authenticate("jcb_local_invalid") == null, "invalid token");
+            var reopenedTokens = new DirectMcpTokens(
+                    new FileLocalAccessStore(root.resolve("access")), reopenedServers);
+            require(reopenedTokens.authenticate(secret) != null
+                    && !store.read(LocalAccessStore.Section.TOKENS).contains(secret), "token reopen");
+            reopenedTokens.revoke(access.id());
+            require(reopenedTokens.list().isEmpty(), "token revoke");
+
+            var legacy = root.resolve("legacy-access");
+            var legacyStore = new FileLocalAccessStore(legacy);
+            legacyStore.write(LocalAccessStore.Section.SSH_SERVERS, null, """
+                    [{"alias":"legacy","host":"legacy.example.invalid","port":22,"username":"fixture",
+                      "credentials":null}]
+                    """);
+            var legacyRow = new SshServerAccess(legacyStore).list().getFirst();
+            require(((String) legacyRow.get("id")).matches("[0-9a-f-]{36}")
+                    && Boolean.FALSE.equals(legacyRow.get("hasCredentials")), "legacy account");
+
+            String tokenState = """
+                    [{"id":"fixture","name":"nullable","hash":"hash","expiresAt":"2099-01-01T00:00:00Z",
+                      "lastUsed":null,"grants":[]}]
+                    """;
+            legacyStore.write(LocalAccessStore.Section.TOKENS, null, tokenState);
+            require(((String) new DirectMcpTokens(legacyStore, new SshServerAccess(legacyStore))
+                    .list().getFirst().get("lastUsed")).isEmpty(), "nullable token field");
+            legacyStore.write(LocalAccessStore.Section.TOKENS, tokenState, "{\"bad\":true}");
+            expectFailure(() -> new DirectMcpTokens(legacyStore, new SshServerAccess(legacyStore)).list(),
+                    "malformed token state");
+            require("{\"bad\":true}".equals(legacyStore.read(LocalAccessStore.Section.TOKENS)),
+                    "malformed token preserved");
+
+            Map<String, String> hsm = Map.of(
+                    "MAVERICK_AUTH_HSM_PROVIDER", "software",
+                    "MAVERICK_AUTH_HSM_KEYSTORE", root.resolve("hsm/credentials.p12").toString(),
+                    "MAVERICK_AUTH_HSM_KEYSTORE_PASSWORD", "synthetic-keystore-password",
+                    "MAVERICK_AUTH_HSM_KEY_LABEL", "json-check");
+            var vault = AuthHsmConfiguration.open(hsm, root);
+            var context = new SshAuthenticationBroker.CredentialContext(
+                    "example.invalid", 22, "fixture", "SHA256:fixture", "");
+            String key = SshAuthenticationBroker.vaultContext(context);
+            require("SHA256:fixture".equals(mapper.readTree(key).get(3).asText()), "vault context");
+            var entry = mapper.valueToTree(SshAuthenticationBroker.metadata("", context, "saved"));
+            require("password".equals(entry.path("method").asText()), "saved credential");
+            String id = vault.id(key);
+            JsonCredentialFixtures.requireEncryptedRoundTrip(vault, id);
+            Path vaultPath = root.resolve("auth-hsm-vault");
+            String rawVault = Files.readString(vaultPath.resolve(id));
+            require(!rawVault.contains("synthetic-vault-secret"), "credential vault encryption");
+            var reopenedVault = AuthHsmConfiguration.open(hsm, root);
+            require("synthetic-vault-secret".equals(reopenedVault.read(id).path("secret").asText()), "vault reopen");
+            expectFailureIo(() -> AuthHsmConfiguration.open(Map.of(
+                    "MAVERICK_AUTH_VAULT_KEY_FILE", "legacy"), root), "legacy HSM setting");
+
+            var malformed = root.resolve("malformed");
+            var malformedStore = new FileLocalAccessStore(malformed);
+            malformedStore.write(LocalAccessStore.Section.SSH_SERVERS, null, "{}");
+            expectFailure(() -> new SshServerAccess(malformedStore).list(), "malformed account state");
+            require("{}".equals(malformedStore.read(LocalAccessStore.Section.SSH_SERVERS)),
+                    "malformed state preserved");
+        } finally {
+            delete(root);
+        }
+    }
+
+    private static void expectFailure(Runnable operation, String section) {
+        try {
+            operation.run();
+        } catch (IllegalStateException expected) {
+            return;
+        }
+        throw new IllegalStateException("JSON check should have failed: " + section);
+    }
+
+    private static void expectFailureIo(IoOperation operation, String section) throws Exception {
+        try {
+            operation.run();
+        } catch (java.io.IOException expected) {
+            return;
+        }
+        throw new IllegalStateException("JSON check should have failed: " + section);
+    }
+
+    @FunctionalInterface
+    private interface IoOperation {
+        void run() throws Exception;
+    }
+
+    static void delete(Path root) throws Exception {
+        if (!Files.exists(root)) return;
+        try (var paths = Files.walk(root)) {
+            for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+        }
+    }
+
+    static void require(boolean passed, String section) {
+        if (!passed) throw new IllegalStateException("Access JSON check failed at " + section);
+    }
+
+    static final class JsonCredentialFixtures {
+        private JsonCredentialFixtures() {}
+
+        static void requireEncryptedRoundTrip(AuthCredentialVault vault, String id) throws Exception {
+            var mapper = new ObjectMapper();
+            vault.save(id, mapper.readTree("""
+                    {"method":"password","secret":"synthetic-vault-secret","nullable":null,
+                     "labels":["fixture","legacy"]}
+                    """));
+            require(mapper.readTree("""
+                    {"method":"password","secret":"synthetic-vault-secret","nullable":null,
+                     "labels":["fixture","legacy"]}
+                    """).equals(vault.read(id)), "credential shape");
+        }
+    }
+}

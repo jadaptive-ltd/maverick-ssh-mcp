@@ -196,6 +196,10 @@ public final class MaverickAuth {
                 request.path("hostFingerprint").asText());
     }
 
+    static JsonNode decodeInstance(String data) throws IOException {
+        return JSON.readTree(data);
+    }
+
     private static List<Instance> instances() throws IOException {
         var result = new ArrayList<Instance>();
         Path root = LocalInteractionProvider.root();
@@ -206,7 +210,7 @@ public final class MaverickAuth {
                 if (!Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) continue;
                 try {
                     AccessStateFiles.verifyOwnerOnly(entry);
-                    var metadata = JSON.readTree(LocalInteractionProvider.readPrivate(entry.resolve("instance.json")));
+                    var metadata = decodeInstance(LocalInteractionProvider.readPrivate(entry.resolve("instance.json")));
                     long pid = metadata.path("pid").asLong();
                     var started = Instant.parse(metadata.path("startedAt").asText());
                     var process = ProcessHandle.of(pid);

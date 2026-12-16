@@ -295,9 +295,13 @@ public final class McpOAuthServlet extends HttpServlet {
         writeJson(response, HttpServletResponse.SC_OK, tokenResponse);
     }
 
+    static Map<String, Object> decodeClientMetadata(McpJsonMapper mapper, byte[] body) throws IOException {
+        return mapper.readValue(body, MAP_TYPE);
+    }
+
     private Map<String, Object> readJsonObject(HttpServletRequest request, HttpServletResponse response) throws IOException {
         try {
-            return jsonMapper.readValue(request.getInputStream().readAllBytes(), MAP_TYPE);
+            return decodeClientMetadata(jsonMapper, request.getInputStream().readAllBytes());
         }
         catch (IOException ex) {
             oauthJsonError(response, HttpServletResponse.SC_BAD_REQUEST, "invalid_client_metadata", "Request body must be a JSON object");

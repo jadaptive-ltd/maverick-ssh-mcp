@@ -170,7 +170,7 @@ public final class UpdateService implements AutoCloseable {
         }
     }
 
-    private static String versionFromJson(String json) throws Exception {
+    static String versionFromJson(String json) throws Exception {
         JsonNode root = JSON.readTree(json);
         JsonNode version = root.path("version");
         return version.isTextual() ? version.textValue() : null;

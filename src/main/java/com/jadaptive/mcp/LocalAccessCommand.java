@@ -46,20 +46,7 @@ final class LocalAccessCommand implements Callable<Integer> {
             case add_account -> add(servers);
             case remove_account -> servers.remove(require(alias, "--alias"), require(username, "--username"));
             case tokens -> {
-                var labels = new java.util.HashMap<String, String>();
-                for (var account : servers.list()) {
-                    labels.put(account.get("id").toString(), account.get("username") + "@" + account.get("alias"));
-                }
-                var summary = mapper.createArrayNode();
-                for (var token : tokens.list()) {
-                    var row = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(token);
-                    var allowed = row.putArray("allowedAccounts");
-                    for (var grant : row.path("grants")) {
-                        allowed.add(labels.getOrDefault(grant.asText(), "Removed SSH account"));
-                    }
-                    summary.add(row);
-                }
-                out.println(mapper.writeValueAsString(summary));
+                out.println(tokenSummary(mapper, servers, tokens));
             }
             case create_token -> {
                 var request = mapper.createObjectNode().put("name", require(name, "--name")).put("days", days);
@@ -82,6 +69,24 @@ final class LocalAccessCommand implements Callable<Integer> {
             case revoke_token -> tokens.revoke(require(id, "--id"));
         }
         return 0;
+    }
+
+    static String tokenSummary(ObjectMapper mapper, SshServerAccess servers, DirectMcpTokens tokens)
+            throws Exception {
+        var labels = new java.util.HashMap<String, String>();
+        for (var account : servers.list()) {
+            labels.put(account.get("id").toString(), account.get("username") + "@" + account.get("alias"));
+        }
+        var summary = mapper.createArrayNode();
+        for (var token : tokens.list()) {
+            var row = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(token);
+            var allowed = row.putArray("allowedAccounts");
+            for (var grant : row.path("grants")) {
+                allowed.add(labels.getOrDefault(grant.asText(), "Removed SSH account"));
+            }
+            summary.add(row);
+        }
+        return mapper.writeValueAsString(summary);
     }
 
     private void add(SshServerAccess servers) throws Exception {

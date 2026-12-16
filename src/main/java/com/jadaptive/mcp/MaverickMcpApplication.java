@@ -78,6 +78,15 @@ public class MaverickMcpApplication implements Callable<Integer> {
     private Boolean updateCheck;
 
     public static void main(String[] args) {
+        if (args.length == 1 && "--check-json".equals(args[0])) {
+            try {
+                MaverickJsonCheck.run();
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            System.out.println("Maverick SSH MCP JSON checks passed");
+            return;
+        }
         if (args.length > 0 && args[0].equals("auth")) {
             LocalInteractionProvider.runCli(java.util.Arrays.copyOfRange(args, 1, args.length));
             return;

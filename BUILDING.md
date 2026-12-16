@@ -52,8 +52,21 @@ java -jar target/maverick-ssh-mcp-0.0.1-SNAPSHOT.jar --mode stdio
 
 ## Native Image Build
 
+The native profile runs the compiled executable with `--check-json` at
+`process-classes`, including builds with `-DskipTests`. A failure blocks
+packaging. The check uses a disposable SSH Teams store with synthetic data.
+It reads existing JSON, saves encrypted credentials and a proof key, reopens
+the store and verifies the same registration status used by SSH Tools.
+
+When updating SSH Teams dependencies, check the actual binary names of
+Jackson-bound classes against `META-INF/native-image/com.jadaptive/maverick-mcp/reachability-metadata.json`.
+Keep the SSH Teams entries while deployed library versions omit their own metadata.
+Run `SshTeamDeviceStoreTest` and a clean native build. A JVM test alone cannot
+prove the native executable can read saved registrations.
+
+
 ```bash
-mvn -Pnative-images -DskipTests package
+mvn -Pnative-image -DskipTests package
 ```
 
 ## Docker Development
@@ -103,3 +116,5 @@ Athene destinations. For a manual Maven production deployment, select those
 destinations with `-Dathene.channel=production`. Docker publishes a build
 version on every branch and uses the `develop` or `latest` moving tag on
 the corresponding publication branch.
+
+See [native JSON test coverage](JSON_TEST_COVERAGE.md). Extend the executable check and the coverage table whenever a JSON reader or writer changes.
