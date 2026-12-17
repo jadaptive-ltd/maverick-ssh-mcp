@@ -31,6 +31,62 @@ import com.sshtools.server.SshServer;
 class LocalSshAuthenticationTest {
     @TempDir Path directory;
 
+    private final java.util.Queue<String> reports = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final org.junit.jupiter.api.extension.TestWatcher failures = new org.junit.jupiter.api.extension.TestWatcher() {
+        @Override
+        public void testFailed(org.junit.jupiter.api.extension.ExtensionContext context, Throwable cause) {
+            System.err.println("SSH worker diagnostics for " + context.getDisplayName());
+            reports.forEach(System.err::print);
+        }
+    };
+
+    // Record the worker failure before the broker converts it to a public status.
+    private SshAuthenticationBroker.Attempt diagnose(String scenario, SshAuthenticationBroker.Attempt attempt) {
+        return interaction -> {
+            try {
+                var client = attempt.connect(interaction);
+                if (!client.isAuthenticated()) {
+                    reports.add("SSH fixture " + scenario + " returned unauthenticated, connected="
+                            + client.isConnected() + "\n");
+                }
+                return client;
+            } catch (Exception failure) {
+                reports.add(diagnostic(scenario, failure));
+                throw failure;
+            }
+        };
+    }
+
+    private static String diagnostic(String scenario, Throwable failure) {
+        var report = new StringBuilder("SSH fixture ").append(scenario)
+                .append(" os=").append(System.getProperty("os.name"))
+                .append(" arch=").append(System.getProperty("os.arch"))
+                .append(" java=").append(Runtime.version())
+                .append(" agentConfigured=").append(System.getenv("SSH_AUTH_SOCK") != null)
+                .append(" customMethods=").append(System.getenv("MAVERICK_SSH_AUTH_METHODS") != null)
+                .append('\n');
+        // Exception messages can contain credentials, paths or server-supplied text.
+        for (int depth = 0; failure != null && depth < 10; depth++, failure = failure.getCause()) {
+            report.append(depth == 0 ? "Failure " : "Caused by ").append(failure.getClass().getName()).append('\n');
+            for (var frame : failure.getStackTrace()) report.append("    at ").append(frame).append('\n');
+        }
+        return report.toString();
+    }
+
+    @Test
+    void workerDiagnosticsIncludeCauseAndFramesWithoutExceptionMessages() {
+        var failure = new IllegalStateException("private-message", new java.io.IOException("private-cause"));
+        var attempt = diagnose("fixture", interaction -> { throw failure; });
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> attempt.connect(null)));
+        String report = reports.element();
+        assertTrue(report.contains("IllegalStateException"));
+        assertTrue(report.contains("Caused by java.io.IOException"));
+        assertTrue(report.contains("LocalSshAuthenticationTest.java"));
+        assertFalse(report.contains("private-"));
+    }
+
     @Test
     void automaticProviderDoesNotReplaceAnExistingLegacyVault() throws Exception {
         Path state = directory.resolve("auth-hsm-vault");
@@ -64,10 +120,10 @@ class LocalSshAuthenticationTest {
             server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
             server.start();
             var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
-            var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+            var request = broker.start("origin", "127.0.0.1", port, "mcp", diagnose("password", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
-                            "127.0.0.1", port, null, teams, interaction, null));
+                            "127.0.0.1", port, null, teams, interaction, null)));
             for (int i = 0; i < 200 && !request.awaiting(); i++) Thread.sleep(20);
             assertEquals("authentication_required", request.publicStatus().get("status"));
             assertNull(broker.get(request.id, "other"));
@@ -105,10 +161,10 @@ class LocalSshAuthenticationTest {
             assertTrue(handles.handlesBelongTo(first, "origin"));
             assertEquals(1, broker.credentials().size());
             assertFalse(broker.credentials().toString().contains("test-password"));
-            var reused = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+            var reused = broker.start("origin", "127.0.0.1", port, "mcp", diagnose("password-reuse", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
-                            "127.0.0.1", port, null, teams, interaction, null));
+                            "127.0.0.1", port, null, teams, interaction, null)));
             assertEquals("authenticated", reused.initial().get("status"));
             broker.removeCredential(broker.credentials().getFirst().get("id").toString());
             assertTrue(broker.credentials().isEmpty());
@@ -298,10 +354,10 @@ class LocalSshAuthenticationTest {
                     .addAuthorizedKey("mcp", identity.getPublicKey()));
             server.start();
             var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
-            SshAuthenticationBroker.Attempt attempt = interaction ->
+            SshAuthenticationBroker.Attempt attempt = diagnose("encrypted-key", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
-                            "127.0.0.1", port, null, teams, interaction, null);
+                            "127.0.0.1", port, null, teams, interaction, null));
             var first = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
             assertEquals("passphrase", first.initial().get("authenticationMethod"));
             assertTrue(first.answer(first.details().get("challenge").toString(), List.of("test-passphrase"), true));
@@ -584,10 +640,10 @@ class LocalSshAuthenticationTest {
 
     private SshAuthenticationBroker.Request startHostKeyTestConnection(SshAuthenticationBroker broker,
             SshTeamsService teams, int port) throws Exception {
-        var request = broker.start("origin", "127.0.0.1", port, "mcp", interaction ->
+        var request = broker.start("origin", "127.0.0.1", port, "mcp", diagnose("host-key", interaction ->
                 MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                 .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(6)),
-                        "127.0.0.1", port, null, teams, interaction, null));
+                        "127.0.0.1", port, null, teams, interaction, null)));
         request.initial();
         return request;
     }
