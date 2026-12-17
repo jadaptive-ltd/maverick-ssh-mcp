@@ -3,6 +3,7 @@ package com.jadaptive.mcp;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 
@@ -68,14 +69,13 @@ final class MaverickSshAuthentication {
             provider.configure(authenticators, interaction);
         }
         SshClient client = builder.build();
+        Duration timeout = interaction == null ? Duration.ofSeconds(30) : Duration.ofHours(1);
         try {
             if (interaction != null) interaction.connection(client.getConnection());
             for (var authenticator : authenticators) {
                 if (!client.isConnected() || client.isAuthenticated()) break;
-                var supported = client.getAuthenticationMethods();
-                if (supported != null && !supported.isEmpty() && !supported.contains(authenticator.getName())) continue;
                 if (authenticator instanceof LocalAgentAuthenticator agent && !agent.available()) continue;
-                boolean accepted = client.authenticate(authenticator, interaction == null ? 30_000 : 3_600_000);
+                boolean accepted = client.authenticate(timeout, authenticator).success();
                 if (interaction != null && (authenticator instanceof com.sshtools.client.PasswordAuthenticator
                         || authenticator instanceof com.sshtools.client.PrivateKeyFileAuthenticator)) {
                     interaction.credentialResult(accepted);

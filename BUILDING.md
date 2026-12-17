@@ -8,6 +8,14 @@ This page contains development-focused build and local run instructions.
 - Maven 3.9+
 - Docker (optional, for image testing)
 
+## SSH authentication dependency
+
+Use Maverick Synergy 3.2.2-SNAPSHOT built from `cf52127` or a compatible later revision.
+Older snapshots with the same version lack `SshClient.authenticate(Duration, ClientAuthenticator)`.
+Run `mvn -U -Dtest=LocalSshAuthenticationTest test` after refreshing Synergy.
+The authentication service checks which methods the server supports at each step.
+Calling the deprecated `getAuthenticationMethods()` switches to the incompatible legacy client.
+
 ## Build and Test
 
 ```bash
