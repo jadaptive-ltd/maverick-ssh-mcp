@@ -64,15 +64,15 @@ class BridgeCallerIntegrationTest {
             String id = (String) connect.get("requestId");
             assertNotNull(id, connect::toString);
             Map<String,Object> request = Map.of("requestId", id);
-            assertEquals("authentication_required", ok("ssh_auth_status", request).get("status"));
+            assertEquals("authentication_required", AuthenticationWait.ready(() -> ok("ssh_auth_status", request)).get("status"));
             denied("bridge", BOB, "ssh_auth_cancel", request);
             denied("direct", ALICE, "ssh_auth_status", request);
             denied("bridge", null, "ssh_auth_status", request);
             var challenge = approvals.find(id).orElseThrow();
             assertTrue(approvals.respond(id, challenge.challengeId(), Map.of("field-0", "test-password"),
                     InteractionProvider.Retention.ONCE));
-            for (int i = 0; i < 50 && "processing".equals(ok("ssh_auth_status", request).get("status")); i++)
-                Thread.sleep(50);
+            assertEquals("authenticated",
+                    AuthenticationWait.ready(() -> ok("ssh_auth_status", request)).get("status"));
             denied("bridge", BOB, "ssh_auth_complete", request);
             var completed = ok("ssh_auth_complete", request);
             assertNotNull(completed.get("sshHandle"), completed::toString);

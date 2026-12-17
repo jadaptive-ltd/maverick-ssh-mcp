@@ -165,7 +165,7 @@ class LocalSshAuthenticationTest {
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
                             "127.0.0.1", port, null, teams, interaction, null)));
-            assertEquals("authenticated", reused.initial().get("status"));
+            assertEquals("authenticated", AuthenticationWait.ready(reused).get("status"));
             broker.removeCredential(broker.credentials().getFirst().get("id").toString());
             assertTrue(broker.credentials().isEmpty());
         } finally {
@@ -328,7 +328,30 @@ class LocalSshAuthenticationTest {
     }
 
     @Test
-    @Timeout(25)
+    @Timeout(20)
+    void initialProcessingResponseDoesNotCancelALateChallenge() throws Exception {
+        var release = new java.util.concurrent.CountDownLatch(1);
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(15))) {
+            var request = broker.startShell("origin", "test.invalid", 22, "operator", "fingerprint",
+                    () -> {}, interaction -> {
+                        release.await();
+                        interaction.request("sudo", List.of("Password"));
+                        return java.util.Map.of("exitCode", 0);
+                    });
+            try {
+                assertEquals("processing", request.initial().get("status"));
+                assertEquals("processing", broker.get(request.id, "origin").publicStatus().get("status"));
+            } finally {
+                release.countDown();
+            }
+            assertEquals("authentication_required", AuthenticationWait.ready(request).get("status"));
+            assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of("test-value")));
+            assertEquals("authenticated", AuthenticationWait.ready(request).get("status"));
+        }
+    }
+
+    @Test
+    @Timeout(60)
     void encryptedIdentityIsUnlockedInTheBrokerAndCanBeForgotten() throws Exception {
         String originalHome = System.getProperty("user.home");
         String originalKnownHosts = System.getProperty("maverick.auth.known-hosts");
@@ -359,20 +382,20 @@ class LocalSshAuthenticationTest {
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
                             "127.0.0.1", port, null, teams, interaction, null));
             var first = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
-            assertEquals("passphrase", first.initial().get("authenticationMethod"));
+            assertEquals("passphrase", AuthenticationWait.ready(first).get("authenticationMethod"));
             assertTrue(first.answer(first.details().get("challenge").toString(), List.of("test-passphrase"), true));
-            assertEquals("authenticated", first.initial().get("status"));
+            assertEquals("authenticated", AuthenticationWait.ready(first).get("status"));
             var remembered = broker.credentials().getFirst();
             assertEquals("passphrase", remembered.get("method"));
 
             var second = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
-            assertEquals("authenticated", second.initial().get("status"));
+            assertEquals("authenticated", AuthenticationWait.ready(second).get("status"));
             broker.removeCredential(remembered.get("id").toString());
 
             var third = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
-            assertEquals("passphrase", third.initial().get("authenticationMethod"));
+            assertEquals("passphrase", AuthenticationWait.ready(third).get("authenticationMethod"));
             assertTrue(third.answer(third.details().get("challenge").toString(), List.of("wrong-passphrase"), true));
-            assertEquals("failed", third.initial().get("status"));
+            assertEquals("failed", AuthenticationWait.ready(third).get("status"));
             assertTrue(broker.credentials().isEmpty());
             var keystore = directory.resolve("provisioned").resolve("hsm.p12");
             var software = java.util.Map.of("MAVERICK_AUTH_HSM_KEYSTORE", keystore.toString(),
@@ -381,16 +404,16 @@ class LocalSshAuthenticationTest {
             String savedId;
             try (var saving = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
                 var wrong = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
-                assertEquals("passphrase", wrong.initial().get("authenticationMethod"));
+                assertEquals("passphrase", AuthenticationWait.ready(wrong).get("authenticationMethod"));
                 assertTrue(wrong.answer(wrong.details().get("challenge").toString(), List.of("wrong-passphrase"), false, true));
-                assertEquals("failed", wrong.initial().get("status"));
+                assertEquals("failed", AuthenticationWait.ready(wrong).get("status"));
                 assertTrue(saving.credentials().isEmpty());
 
                 var good = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
-                assertEquals("passphrase", good.initial().get("authenticationMethod"));
+                assertEquals("passphrase", AuthenticationWait.ready(good).get("authenticationMethod"));
                 assertEquals(true, good.details().get("canSave"));
                 assertTrue(good.answer(good.details().get("challenge").toString(), List.of("test-passphrase"), false, true));
-                assertEquals("authenticated", good.initial().get("status"));
+                assertEquals("authenticated", AuthenticationWait.ready(good).get("status"));
                 var metadata = saving.credentials().getFirst();
                 assertEquals("saved", metadata.get("retention"));
                 assertFalse(metadata.toString().contains("test-passphrase"));
@@ -399,10 +422,10 @@ class LocalSshAuthenticationTest {
                         java.nio.charset.StandardCharsets.ISO_8859_1).contains("test-passphrase"));
             }
             try (var restarted = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
-                assertEquals("authenticated", restarted.start("origin", "127.0.0.1", port, "mcp", attempt).initial().get("status"));
+                assertEquals("authenticated", AuthenticationWait.ready(restarted.start("origin", "127.0.0.1", port, "mcp", attempt)).get("status"));
                 restarted.removeCredential(savedId);
                 assertTrue(restarted.credentials().isEmpty());
-                assertEquals("passphrase", restarted.start("origin", "127.0.0.1", port, "mcp", attempt).initial().get("authenticationMethod"));
+                assertEquals("passphrase", AuthenticationWait.ready(restarted.start("origin", "127.0.0.1", port, "mcp", attempt)).get("authenticationMethod"));
             }
         } finally {
             System.setProperty("user.home", originalHome);
