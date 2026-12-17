@@ -24,6 +24,25 @@ class CommandBoundaryTest {
     }
 
     @Test
+    void enforcesInclusiveUnicodeCodePointLimitForEveryCommandTool() {
+        String exactlyLimit = "\uD83D\uDE80".repeat(CommandBoundary.MAX_COMMAND_CODE_POINTS);
+        String overLimit = exactlyLimit + "x";
+        for (String tool : List.of("shell_exec", "shell_execute_and_output",
+                "shell_exec_with_password_prompt", "shell_open_child")) {
+            assertTrue(CommandBoundary.checkCommandLength(tool, Map.of("cmd", exactlyLimit)).isEmpty(), tool);
+            assertEquals(tool + " command exceeds the hard limit of 4096 Unicode code points. "
+                    + "Upload a script with SFTP and run it by path.",
+                    CommandBoundary.checkCommandLength(tool, Map.of("cmd", overLimit)).orElseThrow(), tool);
+        }
+        assertTrue(CommandBoundary.checkCommandLength("ssh_exec",
+                Map.of("command", exactlyLimit)).isEmpty());
+        assertEquals("ssh_exec command exceeds the hard limit of 4096 Unicode code points. "
+                        + "Upload a script with SFTP and run it by path.",
+                CommandBoundary.checkCommandLength("ssh_exec",
+                        Map.of("command", overLimit)).orElseThrow());
+    }
+
+    @Test
     void rejectsMultiLinePersistentShellInput() {
         assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", "ls\nrm -rf /"), registry).isEmpty());
         assertFalse(CommandBoundary.check("shell_exec", Map.of("cmd", "ls\rrm -rf /"), registry).isEmpty());

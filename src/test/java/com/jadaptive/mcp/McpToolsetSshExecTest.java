@@ -1,6 +1,7 @@
 package com.jadaptive.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
@@ -20,6 +21,18 @@ import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTranspor
 import io.modelcontextprotocol.spec.McpSchema;
 
 class McpToolsetSshExecTest {
+
+    @Test
+    void recordsOnlyTheCommandFieldForEachExecutionTool() {
+        var arguments = Map.<String, Object>of("cmd", "sudo uptime", "command", "df -h",
+                "passwordPrompt", "private", "input", "secret");
+        for (String tool : List.of("shell_exec", "shell_execute_and_output",
+                "shell_exec_with_password_prompt", "shell_open_child")) {
+            assertEquals("sudo uptime", McpToolset.auditContext(tool, arguments, null));
+        }
+        assertEquals("df -h", McpToolset.auditContext("ssh_exec", arguments, null));
+        assertEquals("", McpToolset.auditContext("shell_request_input", arguments, null));
+    }
 
     @TempDir
     Path tempDir;
@@ -72,8 +85,42 @@ class McpToolsetSshExecTest {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> properties = (Map<String, Object>) sshExec.inputSchema().get("properties");
                 assertEquals(4, properties.size());
+                @SuppressWarnings("unchecked")
+                Map<String, Object> command = (Map<String, Object>) properties.get("command");
+                assertFalse(command.containsKey("maxLength"));
+                assertTrue(command.get("description").toString().contains("4096"));
+                assertTrue(command.get("description").toString().contains("SFTP"));
                 assertTrue(properties.containsKey("timeoutMs"));
                 assertTrue(properties.containsKey("charset"));
+            }
+        }
+    }
+
+    @Test
+    void rejectsOversizedCommandThroughMcpClientWithSftpGuidance() throws Exception {
+        try (McpRuntime runtime = new McpRuntime(
+                new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
+                new DumbToolGate(),
+                McpRuntime.Mode.HTTP,
+                "127.0.0.1",
+                0,
+                "/mcp",
+                null)) {
+            runtime.start();
+
+            HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport
+                    .builder("http://127.0.0.1:" + runtime.httpPort())
+                    .endpoint("/mcp")
+                    .build();
+
+            try (McpSyncClient client = McpClient.sync(transport).build()) {
+                client.initialize();
+                McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest(
+                        "ssh_exec",
+                        Map.of("sshHandle", "ssh-missing", "command", "x".repeat(4097))));
+
+                assertTrue(Boolean.TRUE.equals(result.isError()));
+                assertTrue(result.content().toString().contains("SFTP"), result::toString);
             }
         }
     }

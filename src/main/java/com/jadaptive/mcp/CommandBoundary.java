@@ -15,6 +15,8 @@ import java.util.Set;
  */
 final class CommandBoundary {
 
+    static final int MAX_COMMAND_CODE_POINTS = 4096;
+
     /** ExpectShell marker literals; a command must never contain these. */
     static final Set<String> MARKER_LITERALS = Set.of("---BEGIN---", "---END---");
 
@@ -44,7 +46,10 @@ final class CommandBoundary {
      * @return a refusal reason, or empty when the call is within the boundary
      */
     static Optional<String> check(String toolName, Map<String, Object> args, HandleRegistry registry) {
-        Optional<String> violation = checkStructure(toolName, args, registry);
+        Optional<String> violation = checkCommandLength(toolName, args);
+        if (violation.isEmpty()) {
+            violation = checkStructure(toolName, args, registry);
+        }
         if (violation.isPresent() || "shell_open_child".equals(toolName)) {
             return violation;
         }
@@ -52,6 +57,18 @@ final class CommandBoundary {
         if (command != null && IDENTITY_SWITCH.matcher(command).find()) {
             return Optional.of(toolName + " cannot switch user identity while command mediation is active; use "
                     + "shell_open_child so the identity change is tracked.");
+        }
+        return Optional.empty();
+    }
+
+    static Optional<String> checkCommandLength(String toolName, Map<String, Object> args) {
+        return checkCommandLength(toolName, commandOf(toolName, args));
+    }
+
+    private static Optional<String> checkCommandLength(String toolName, String command) {
+        if (command != null && command.codePointCount(0, command.length()) > MAX_COMMAND_CODE_POINTS) {
+            return Optional.of(toolName + " command exceeds the hard limit of " + MAX_COMMAND_CODE_POINTS
+                    + " Unicode code points. Upload a script with SFTP and run it by path.");
         }
         return Optional.empty();
     }
@@ -90,6 +107,10 @@ final class CommandBoundary {
     static Optional<String> checkCommand(String toolName, String command, boolean allowLineFeed) {
         if (command == null) {
             return Optional.empty();
+        }
+        Optional<String> lengthViolation = checkCommandLength(toolName, command);
+        if (lengthViolation.isPresent()) {
+            return lengthViolation;
         }
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);

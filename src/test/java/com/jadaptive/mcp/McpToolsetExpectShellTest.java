@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -55,6 +56,18 @@ class McpToolsetExpectShellTest {
                 assertTrue(toolNames.stream().noneMatch(name -> name.startsWith("expect_")));
                 assertFalse(toolNames.contains("shell_read"));
                 assertFalse(toolNames.contains("shell_write"));
+                for (var tool : client.listTools().tools()) {
+                    if (expected.contains(tool.name()) && tool.name().matches(
+                            "shell_(exec|execute_and_output|exec_with_password_prompt|open_child)")) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> properties = (Map<String, Object>) tool.inputSchema().get("properties");
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> cmd = (Map<String, Object>) properties.get("cmd");
+                        assertFalse(cmd.containsKey("maxLength"), tool.name());
+                        assertTrue(cmd.get("description").toString().contains("4096"), tool.name());
+                        assertTrue(cmd.get("description").toString().contains("SFTP"), tool.name());
+                    }
+                }
             }
         }
     }

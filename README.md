@@ -179,6 +179,10 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 
 An MCP handle registry resource is available at `mcp://maverick/handles`.
 
+Command text passed to `ssh_exec` or any `shell_*` tool's `cmd` field is
+limited to 4,096 Unicode code points, inclusive. Upload longer commands as a
+script with SFTP and run the script by path.
+
 ExpectShell methods in `StandardGatedTool` are retained for compatibility, but the current `McpToolset` does not register `expect_*` tools. Older tool names or counts should not be used as current capability claims.
 
 ### Secure interactive input

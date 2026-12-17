@@ -169,7 +169,7 @@ final class McpToolset {
         spec.toolCall(tool("ssh_exec",
                 "Execute one command using an SSH exec request and wait for completion. Commands may modify or delete data. Each call is stateless; shell state, environment changes, and working-directory changes are not retained. Include any required directory change in the command, for example: cd foo && ./run.",
                 """
-                {"type":"object","required":["sshHandle","command"],"properties":{"sshHandle":{"type":"string"},"command":{"type":"string"},"timeoutMs":{"type":"integer","default":30000},"charset":{"type":"string","default":"UTF-8"}}}
+                {"type":"object","required":["sshHandle","command"],"properties":{"sshHandle":{"type":"string"},"command":{"description":"Command to execute. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"timeoutMs":{"type":"integer","default":30000},"charset":{"type":"string","default":"UTF-8"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshExec(args, registry)));
 
@@ -258,25 +258,25 @@ final class McpToolset {
 
         spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use secureInput=true for approved single-input commands on a fresh non-PTY exec channel (no inherited cwd). Then use shell_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"secureInput":{"type":"boolean","default":false},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secureInput":{"type":"boolean","default":false},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec")));
 
         spec.toolCall(tool("shell_execute_and_output", "Run a command that needs no further input. Returns output and exit code, or a processHandle if it is still running at the timeout. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_execute_and_output")));
 
         spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec_with_password_prompt")));
 
         spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_open_child")));
 
@@ -1947,6 +1947,10 @@ final class McpToolset {
             return runGated(toolGate, registry, owner, request, executor);
         }
         Map<String, Object> args = toolArgs(request);
+        Optional<String> violation = CommandBoundary.checkCommandLength(name, args);
+        if (violation.isPresent()) {
+            return error(violation.get());
+        }
         boolean owned = registry.handlesBelongTo(args, owner);
         ExecutionContext target = null;
         String context = "";
@@ -2038,10 +2042,11 @@ final class McpToolset {
         return username + "@" + (address.contains(":") ? "[" + address + "]" : address) + ":" + port;
     }
 
-    private static String auditContext(String name, Map<String, Object> args, HandleRegistry registry) {
+    static String auditContext(String name, Map<String, Object> args, HandleRegistry registry) {
         if (Set.of("ssh_exec", "shell_exec", "shell_execute_and_output", "shell_exec_with_password_prompt",
-                "shell_open_child").contains(name) && args.get("command") instanceof String command) {
-            return command;
+                "shell_open_child").contains(name)) {
+            Object command = args.get(name.equals("ssh_exec") ? "command" : "cmd");
+            return command instanceof String value ? value : "";
         }
         if (name.startsWith("sftp_") || name.startsWith("scp_")) {
             for (String key : List.of("path", "remotePath", "sourcePath")) {
@@ -2057,6 +2062,10 @@ final class McpToolset {
         // Immutable snapshot: the gate assesses exactly what the executor receives.
         Map<String, Object> args = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(toolArgs(request)));
         String toolName = request.name();
+        Optional<String> lengthViolation = CommandBoundary.checkCommandLength(toolName, args);
+        if (lengthViolation.isPresent()) {
+            return error(lengthViolation.get());
+        }
         if (toolName.equals("ssh_connect") && !Set.of("host", "port", "username", "connectTimeoutMs",
                 "idleConnectionTimeoutSeconds", "confirm").containsAll(args.keySet())) {
             return error("Unsupported SSH connection argument. Use the configured authentication interaction provider.");
