@@ -69,6 +69,15 @@ import io.modelcontextprotocol.server.McpServerFeatures.SyncResourceSpecificatio
 import io.modelcontextprotocol.spec.McpSchema;
 
 final class McpToolset {
+    private static String ownerOf(io.modelcontextprotocol.server.McpSyncServerExchange exchange) {
+        var context = exchange.transportContext();
+        if (context != null && Boolean.TRUE.equals(context.get(McpRuntime.AUDIT_BRIDGE))
+                && context.get(McpRuntime.BRIDGE_CALLER) instanceof String caller && !caller.isEmpty()) {
+            return "bridge:" + caller;
+        }
+        return exchange.sessionId();
+    }
+
 
     @FunctionalInterface
     private interface ToolExecutor {
@@ -136,7 +145,7 @@ final class McpToolset {
                 {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
-                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, exchange.sessionId(), toolGate)));
+                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, ownerOf(exchange), toolGate)));
         for (String operation : List.of("status", "complete", "cancel")) {
             spec.toolCall(tool("ssh_auth_" + operation,
                     switch (operation) {
@@ -147,7 +156,7 @@ final class McpToolset {
                     """
                     {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"description":"Opaque request identifier from the authentication provider.","type":"string"}}}
                     """),
-                    (exchange, request) -> authenticationResult(authentication, registry, exchange.sessionId(), operation,
+                    (exchange, request) -> authenticationResult(authentication, registry, ownerOf(exchange), operation,
                             request.arguments()));
         }
 
@@ -251,25 +260,25 @@ final class McpToolset {
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"secureInput":{"type":"boolean","default":false},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec")));
 
         spec.toolCall(tool("shell_execute_and_output", "Run a command that needs no further input. Returns output and exit code, or a processHandle if it is still running at the timeout. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"timeoutMs":{"type":"integer","minimum":1,"maximum":60000},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_execute_and_output")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_execute_and_output")));
 
         spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_exec_with_password_prompt")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec_with_password_prompt")));
 
         spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, exchange.sessionId(), "shell_open_child")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_open_child")));
 
         spec.toolCall(tool("shell_process_read", "Read the next available output from a processHandle. Continue until outputDrained is true.",
                 """
@@ -288,7 +297,7 @@ final class McpToolset {
                   "timeoutSeconds":{"type":"integer","minimum":5,"maximum":300},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
-                        args -> requestInput(args, registry, authentication, exchange.sessionId(),
+                        args -> requestInput(args, registry, authentication, ownerOf(exchange),
                                 exchange.getClientInfo() == null ? null : exchange.getClientInfo().name())));
 
         spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
@@ -461,7 +470,7 @@ final class McpToolset {
                                 List.of(new McpSchema.TextResourceContents(
                                         request.uri(),
                                         "application/json",
-                                        asJson(registry.snapshot(exchange.sessionId()))))))
+                                        asJson(registry.snapshot(ownerOf(exchange)))))))
                 );
         
         if (!scoped) {
@@ -1931,7 +1940,7 @@ final class McpToolset {
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
             io.modelcontextprotocol.server.McpSyncServerExchange exchange,
             java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request, ToolExecutor executor) {
-        String owner = exchange.sessionId();
+        String owner = ownerOf(exchange);
         String name = request.name();
         if (audit == null || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {

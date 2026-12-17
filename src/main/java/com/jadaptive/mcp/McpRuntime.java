@@ -69,6 +69,8 @@ public final class McpRuntime implements AutoCloseable {
         sshAudit = Objects.requireNonNull(audit);
     }
     private Predicate<String> additionalBearerTokenValidator;
+    private boolean trustBridgeCaller;
+    static final String BRIDGE_CALLER = McpRuntime.class.getName() + ".caller";
     private ScopedMcpBearerTokens directTokens;
     private SshAuthenticationBroker authentication;
     private AutoCloseable authManagement;
@@ -212,8 +214,16 @@ public final class McpRuntime implements AutoCloseable {
     public synchronized McpRuntime setAdditionalBearerTokenValidator(
             Predicate<String> additionalBearerTokenValidator) {
         ensureNotStarted();
+        trustBridgeCaller = false;
         this.additionalBearerTokenValidator = Objects.requireNonNull(
                 additionalBearerTokenValidator, "additionalBearerTokenValidator");
+        return this;
+    }
+
+    /** Only for a trusted forwarding proxy that strips external caller headers. */
+    public synchronized McpRuntime setBridgeBearerTokenValidator(Predicate<String> validator) {
+        setAdditionalBearerTokenValidator(validator);
+        trustBridgeCaller = true;
         return this;
     }
 
@@ -251,6 +261,7 @@ public final class McpRuntime implements AutoCloseable {
         return HttpServletStreamableServerTransportProvider.builder()
                 .jsonMapper(mcpJsonMapper).mcpEndpoint(normalizedEndpoint())
                 .contextExtractor(request -> io.modelcontextprotocol.common.McpTransportContext.create(java.util.Map.of(
+                        BRIDGE_CALLER, Objects.toString(request.getAttribute(BRIDGE_CALLER), ""),
                         AUDIT_SOURCE_IP, request.getRemoteAddr(),
                         AUDIT_BRIDGE, Boolean.TRUE.equals(request.getAttribute(AUDIT_BRIDGE)))))
                 .keepAliveInterval(Duration.ofSeconds(15)).build();
@@ -425,7 +436,7 @@ public final class McpRuntime implements AutoCloseable {
         };
     }
 
-    private static final class BearerTokenFilter implements Filter {
+    private final class BearerTokenFilter implements Filter {
 
         private static final System.Logger LOGGER =
                 System.getLogger(BearerTokenFilter.class.getName());
@@ -497,7 +508,18 @@ public final class McpRuntime implements AutoCloseable {
                 return;
             }
 
-            if (additionalTokenAccepted) request.setAttribute(AUDIT_BRIDGE, true);
+            if (additionalTokenAccepted) {
+                request.setAttribute(AUDIT_BRIDGE, true);
+                var callers = httpRequest.getHeaders("X-Jadaptive-Caller");
+                if (trustBridgeCaller && callers.hasMoreElements()) {
+                    String caller = callers.nextElement();
+                    if (callers.hasMoreElements() || !caller.matches("prf_[0-9a-f]{64}")) {
+                        httpResponse.sendError(HttpServletResponse.SC_BAD_REQUEST);
+                        return;
+                    }
+                    request.setAttribute(BRIDGE_CALLER, caller);
+                }
+            }
             chain.doFilter(request, response);
         }
     }
