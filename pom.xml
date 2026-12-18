@@ -18,6 +18,7 @@
     </licenses>
 
     <properties>
+        <athene.namespace>ace.dev</athene.namespace>
         <athene.files.package>maverick-ssh-mcp-develop</athene.files.package>
         <athene.debian.type>files</athene.debian.type>
         <athene.rpm.type>files</athene.rpm.type>
@@ -678,6 +679,7 @@
                                     <options>
                                         <os>LINUX</os>
                                         <architecture>${build.arch.deb}</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
                                         <extension></extension>
@@ -703,6 +705,7 @@
                                     <options>
                                         <os>LINUX</os>
                                         <architecture>${build.arch.deb}</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
                                         <extension>deb</extension>
@@ -729,6 +732,7 @@
                                     <options>
                                         <os>LINUX</os>
                                         <architecture>${build.arch.rpm}</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
                                         <extension>rpm</extension>
@@ -791,6 +795,7 @@
                                     <options>
                                         <os>WINDOWS</os>
                                         <architecture>AMD64</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}-installer</package>
                                         <version>${full.version}</version>
                                         <extension>.exe</extension>
@@ -868,6 +873,7 @@
                                     <options>
                                         <os>WINDOWS</os>
                                         <architecture>AMD64</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
                                         <extension>.exe</extension>
@@ -942,6 +948,7 @@
                                         <notarize>true</notarize>
                                         <staple>true</staple>
                                         <architecture>${build.arch.pkg}</architecture>
+                                        <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
                                         <extension>pkg</extension>
