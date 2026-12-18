@@ -148,8 +148,8 @@ final class McpToolset {
                 ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open."
                 : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open.",
                 """
-                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"description":"SSH destination TCP port; defaults to 22 when omitted.","type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"description":"Maximum connection time in milliseconds; defaults to 30000.","type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"description":"Idle SSH connection timeout in seconds; leave omitted for the client default.","type":"integer","minimum":0},"confirm":{"description":"Explicitly confirm this connection when required by policy; defaults to false.","type":"boolean","default":false}}}
-                """),
+                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"description":"SSH destination TCP port; defaults to 22 when omitted.","type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"description":"Maximum time in milliseconds to connect, including interactive host key approval.","type":"integer","default":%d},"idleConnectionTimeoutSeconds":{"description":"Idle SSH connection timeout in seconds; leave omitted for the client default.","type":"integer","minimum":0},"confirm":{"description":"Explicitly confirm this connection when required by policy; defaults to false.","type":"boolean","default":false}}}
+                """.formatted(authentication == null ? 30_000 : 300_000)),
                 (exchange, request) -> runGatedSshConnect(toolGate, registry, exchange, audit, request,
                         (args, connectionAudit) -> sshConnect(args, registry, sshTeamService, sshConnectionGate,
                                 authentication, ownerOf(exchange), toolGate, connectionAudit)));
@@ -499,13 +499,13 @@ final class McpToolset {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
             String username = stringArg(args, "username", true);
-            int timeout = intArg(args, "connectTimeoutMs", 30_000);
+            int timeout = intArg(args, "connectTimeoutMs", broker == null ? 30_000 : 300_000);
             Integer idleTimeout = args.containsKey("idleConnectionTimeoutSeconds")
                     ? intArg(args, "idleConnectionTimeoutSeconds", 0) : null;
             if (owner == null || host.isBlank() || username.isBlank()
                     || host.codePoints().anyMatch(Character::isISOControl)
                     || username.codePoints().anyMatch(Character::isISOControl)
-                    || port < 1 || port > 65535 || timeout < 1 || timeout > 60_000
+                    || port < 1 || port > 65535 || timeout < 1 || timeout > (broker == null ? 60_000 : 300_000)
                     || idleTimeout != null && idleTimeout < 0) return error("Invalid SSH destination or timeout.");
             SshConnectionGate.Target target = gate == null ? null
                     : gate.authorize(host, args.containsKey("port") ? port : null, username);

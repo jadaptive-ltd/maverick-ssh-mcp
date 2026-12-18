@@ -62,6 +62,7 @@ final class MaverickSshAuthentication {
                 host, port, interaction);
         builder.onConfigure(context -> {
             context.setPreferKeyboardInteractiveOverPassword(false);
+            if (interaction != null) context.setIdleAuthenticationTimeoutSeconds(300);
             if (idleTimeout != null) context.setIdleConnectionTimeoutSeconds(idleTimeout);
             context.setHostKeyVerification((ignored, key) -> knownHosts.verify(key));
         });
