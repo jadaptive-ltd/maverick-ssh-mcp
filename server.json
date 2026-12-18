@@ -13,7 +13,6 @@
     {
       "registryType": "oci",
       "identifier": "docker.io/jadaptive/maverick-ssh-mcp:0.10.0-129",
-      "version": "0.10.0-129",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {
