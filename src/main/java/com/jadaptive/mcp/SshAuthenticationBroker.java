@@ -29,8 +29,15 @@ final class SshAuthenticationBroker implements AutoCloseable {
     }
 
     interface ConnectionAudit {
-        void hostKeyDecision(boolean accepted);
-        void succeeded(SshClient client);
+        default void hostKeyDecision(boolean accepted) {}
+        default void hostKeyDecision(boolean accepted, String fingerprint) {
+            hostKeyDecision(accepted);
+        }
+        default void connected(SshClient client) {
+            succeeded(client);
+        }
+        default void succeeded(SshClient client) {}
+        default void authentication(String method, boolean accepted, String publicKeyFingerprint) {}
         void failed();
     }
 
@@ -438,6 +445,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
             CompletableFuture<List<String>> answer;
             ConnectionAudit hostKeyAudit = null;
             boolean hostKeyAccepted = false;
+            String hostKeyFingerprint = "";
+            boolean completed;
             synchronized (this) {
                 if (!awaiting() || !this.challenge.equals(challenge) || values.size() != prompts.size()
                         || (save && (vault == null || pendingCredential == null))) return false;
@@ -455,16 +464,17 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 if (!choices.isEmpty()) {
                     hostKeyAudit = connectionAudit;
                     hostKeyAccepted = !"reject".equals(values.getFirst());
+                    hostKeyFingerprint = presentedFingerprint;
                 }
                 status = "processing";
-            }
-            boolean completed = answer != null && answer.complete(List.copyOf(values));
-            if (completed && hostKeyAudit != null) {
-                try {
-                    hostKeyAudit.hostKeyDecision(hostKeyAccepted);
-                } catch (RuntimeException ignored) {
-                    // Keep host-key interaction independent from audit reporting.
+                if (hostKeyAudit != null) {
+                    try {
+                        hostKeyAudit.hostKeyDecision(hostKeyAccepted, hostKeyFingerprint);
+                    } catch (RuntimeException ignored) {
+                        // Keep host-key interaction independent from audit reporting.
+                    }
                 }
+                completed = answer != null && answer.complete(List.copyOf(values));
             }
             return completed;
         }
@@ -579,14 +589,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         Map<String, Object> complete(HandleRegistry registry) {
-            SshClient registeredClient = null;
-            ConnectionAudit completedAudit = null;
             RuntimeException completionFailure = null;
             synchronized (this) {
                 if (handle == null && "authenticated".equals(status) && client != null) {
                     handle = registry.registerSsh(client, owner);
-                    registeredClient = client;
-                    completedAudit = connectionAudit;
                     connectionAudit = null;
                     client = null;
                     transport = null;
@@ -603,13 +609,6 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 }
             }
             if (completionFailure != null) fail("failed");
-            if (completedAudit != null) {
-                try {
-                    completedAudit.succeeded(registeredClient);
-                } catch (RuntimeException ignored) {
-                    // Keep handle registration independent from audit reporting.
-                }
-            }
             synchronized (this) {
                 var result = publicStatus();
                 if (handle != null) result.put("sshHandle", handle);

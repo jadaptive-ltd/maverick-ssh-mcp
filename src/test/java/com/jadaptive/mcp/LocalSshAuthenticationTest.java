@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -597,6 +598,7 @@ class LocalSshAuthenticationTest {
         var rotated = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
         var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
         var hostDecisions = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+        var authentications = new java.util.concurrent.CopyOnWriteArrayList<String>();
         var hostAudit = new SshAuthenticationBroker.ConnectionAudit() {
             @Override
             public void hostKeyDecision(boolean accepted) {
@@ -605,6 +607,12 @@ class LocalSshAuthenticationTest {
 
             @Override
             public void succeeded(com.sshtools.client.SshClient client) {}
+
+            @Override
+            public void authentication(String method, boolean accepted, String publicKeyFingerprint) {
+                authentications.add((accepted ? "Success" : "Failed") + ":" + method
+                        + publicKeyFingerprint);
+            }
 
             @Override
             public void failed() {}
@@ -637,6 +645,25 @@ class LocalSshAuthenticationTest {
                     assertTrue(Files.readString(known).contains(host + " " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey())));
                     assertTrue(request.answer(request.details().get("challenge").toString(), List.of("test-password")));
                     assertEquals("authenticated", request.initial().get("status"));
+                    assertEquals(List.of("Success:password"), authentications.stream()
+                            .filter(value -> value.endsWith(":password")).toList());
+
+                    var rejected = startHostKeyTestConnection(broker, teams, port, hostAudit);
+                    assertEquals("password", rejected.initial().get("authenticationMethod"));
+                    assertTrue(rejected.answer(rejected.details().get("challenge").toString(),
+                            List.of("wrong-password")));
+                    var fallback = AuthenticationWait.ready(rejected);
+                    assertTrue(Set.of("additional_interaction_required", "failed")
+                            .contains(fallback.get("status")), fallback::toString);
+                    assertEquals(List.of("Success:password", "Failed:password"), authentications.stream()
+                            .filter(value -> value.endsWith(":password")).toList());
+                    int authenticationCount = authentications.size();
+                    if ("additional_interaction_required".equals(fallback.get("status"))) {
+                        assertTrue(broker.providerRequests().cancel(rejected.id));
+                        assertEquals("cancelled", rejected.publicStatus().get("status"));
+                    }
+                    assertEquals(authenticationCount, authentications.size());
+                    assertFalse(authentications.toString().contains("wrong-password"));
                 }
 
                 String oldEntry = host + ",example.test " + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + "\n";
@@ -789,7 +816,7 @@ class LocalSshAuthenticationTest {
         var request = broker.start("origin", "127.0.0.1", port, "mcp", audit, diagnose("host-key", interaction ->
                 MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                 .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(6)),
-                        "127.0.0.1", port, null, teams, interaction, null)));
+                        "127.0.0.1", port, null, teams, interaction, null, audit)));
         request.initial();
         return request;
     }

@@ -165,15 +165,24 @@ Clients can present the approval link immediately and poll `ssh_auth_status` at 
 ### Connection audit events
 
 Embedded runtimes that install `SshToolAudit` observers receive one terminal
-`ssh_connect` event per attempt: `Success` only after the SSH handle is
-registered, otherwise `Failed` when the attempt is rejected, cancelled, expires,
-or fails authentication. Pending authentication and status polling do not emit
-connection events. Explicit host-key answers emit `ssh_host_key` with `Success`
-for `trust`/`replace` and `Failed` for `reject`; already-trusted keys, timeouts,
-and disconnects are not host-key decisions. Connection events retain the
-original requested target plus the initiating client and transport metadata, not
-the authentication exchange or secret values. Successful connections continue
-to produce the existing connected/disconnected transport metrics once each.
+`ssh_connect` event per attempt: `Success` immediately after key exchange and
+before authentication, or `Failed` when the handshake is rejected or cannot
+complete. Its context lists the negotiated KEX, host-key algorithm, and
+client-to-server/server-to-client cipher, MAC, and compression algorithms.
+Pending authentication, polling, authentication failures, and handle
+registration do not duplicate the connection event.
+
+Explicit host-key answers emit `ssh_host_key` with `Success` for
+`trust`/`replace` and `Failed` for `reject`. Its context is the OpenSSH-style
+`SHA256:` fingerprint of the presented public-key blob. Already-trusted keys,
+timeouts, and disconnects are not host-key decisions. Each credential actually
+attempted emits `ssh_authentication` with `Success` or `Failed`; the context is
+the fixed method name (`password`, `publickey`, `agent`, `ssh-teams`, or
+`keyboard-interactive`), followed by the public-key fingerprint for key
+methods. Skipped methods, unavailable credentials, prompts, raw keys,
+credentials, exceptions, and filesystem paths are excluded. Successful
+connections retain the existing connected/disconnected transport metrics once
+each.
 
 ## Capabilities
 

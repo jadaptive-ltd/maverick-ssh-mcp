@@ -13,18 +13,49 @@ import com.sshtools.client.KeyboardInteractiveAuthenticator;
 import com.sshtools.client.KeyboardInteractiveCallback;
 import com.sshtools.client.KeyboardInteractivePrompt;
 import com.sshtools.client.KeyboardInteractivePromptCompletor;
+import com.sshtools.client.PrivateKeyFileAuthenticator;
 import com.sshtools.client.SshClient;
 import com.sshtools.client.SshClient.SshClientBuilder;
 import com.sshtools.common.knownhosts.KnownHostsFile;
 import com.sshtools.common.ssh.SshConnection;
+import com.sshtools.common.ssh.components.SshPublicKey;
 
 final class MaverickSshAuthentication {
+    private static final class CredentialAttempt {
+        private volatile boolean attempted;
+        private volatile String fingerprint = "";
+
+        void capture(SshPublicKey key) {
+            if (key == null) return;
+            attempted = true;
+            try {
+                fingerprint = SshAuditMetadata.fingerprint(key);
+            } catch (Exception ignored) {
+                // Fingerprinting is observational and must not affect authentication.
+            }
+        }
+
+        void supplied() {
+            attempted = true;
+        }
+    }
+
+    private record Authenticator(String method, com.sshtools.client.ClientAuthenticator delegate,
+            CredentialAttempt credential) {}
+
     private interface Provider {
-        void configure(List<com.sshtools.client.ClientAuthenticator> authenticators, SshAuthenticationBroker.Interaction interaction) throws Exception;
+        void configure(List<Authenticator> authenticators, SshAuthenticationBroker.Interaction interaction) throws Exception;
     }
 
     static SshClient connect(SshClientBuilder builder, String host, int port, SshConnectionGate.Target target,
-            SshTeamsService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout) throws Exception {
+            SshTeamsService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout)
+            throws Exception {
+        return connect(builder, host, port, target, teams, interaction, idleTimeout, null);
+    }
+
+    static SshClient connect(SshClientBuilder builder, String host, int port, SshConnectionGate.Target target,
+            SshTeamsService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout,
+            SshAuthenticationBroker.ConnectionAudit audit) throws Exception {
         String knownHostsPath = System.getProperty("maverick.auth.known-hosts");
         var knownHosts = new InteractiveHostKeys(
                 knownHostsPath == null ? KnownHostsFile.defaultKnownHostsFile() : Path.of(knownHostsPath),
@@ -38,30 +69,47 @@ final class MaverickSshAuthentication {
         var providers = java.util.Map.<String, Provider>of(
                 "teams", (client, human) -> {
                     if (teams.isRegistered(null)) {
-                        client.add(new SshTeamsCertificateAuthenticator(teams, null, false, null, null));
+                        var credential = new CredentialAttempt();
+                        client.add(new Authenticator("ssh-teams", new SshTeamsCertificateAuthenticator(
+                                teams, null, false, null, null, credential::capture), credential));
                     }
                 },
                 "publickey", (client, human) -> configureKey(client, sshConfig, target, human),
                 "agent", (client, human) -> {
-                    if (!sshConfig.identitiesOnly()) client.add(new LocalAgentAuthenticator());
+                    if (!sshConfig.identitiesOnly()) {
+                        var credential = new CredentialAttempt();
+                        client.add(new Authenticator("agent",
+                                new LocalAgentAuthenticator(credential::capture), credential));
+                    }
                 },
                 "password", (client, human) -> {
-                    if (target != null && target.password() != null) client.add(com.sshtools.client.PasswordAuthenticator.forPassword(target.password()));
-                    else if (human != null) client.add(com.sshtools.client.PasswordAuthenticator.of(new com.sshtools.client.PasswordAuthenticator.PasswordPrompt() {
+                    var credential = new CredentialAttempt();
+                    if (target != null && target.password() != null) {
+                        credential.supplied();
+                        client.add(new Authenticator("password",
+                                com.sshtools.client.PasswordAuthenticator.forPassword(target.password()), credential));
+                    } else if (human != null) client.add(new Authenticator("password",
+                            com.sshtools.client.PasswordAuthenticator.of(new com.sshtools.client.PasswordAuthenticator.PasswordPrompt() {
                         @Override
                         public String get() {
-                            return ask(human, "password", "Password:");
+                            String password = ask(human, "password", "Password:");
+                            credential.supplied();
+                            return password;
                         }
 
                         @Override
                         public void completed(boolean success, String user, com.sshtools.client.ClientAuthenticator auth) {}
-                    }));
+                    }), credential));
                 },
                 "keyboard-interactive", (client, human) -> {
-                    if (human != null) client.add(new KeyboardInteractiveAuthenticator(keyboard(human)));
+                    if (human != null) {
+                        var credential = new CredentialAttempt();
+                        client.add(new Authenticator("keyboard-interactive",
+                                new KeyboardInteractiveAuthenticator(keyboard(human, credential)), credential));
+                    }
                 });
         String configured = System.getenv().getOrDefault("MAVERICK_SSH_AUTH_METHODS", "teams,agent,publickey,password,keyboard-interactive");
-        var authenticators = new java.util.ArrayList<com.sshtools.client.ClientAuthenticator>();
+        var authenticators = new java.util.ArrayList<Authenticator>();
         List<String> permitted = Arrays.stream(configured.split(",")).map(String::strip).distinct().toList();
         if (!providers.keySet().containsAll(permitted)) throw new IllegalArgumentException("Unknown SSH authentication provider");
         for (String name : sshConfig.order(permitted)) {
@@ -69,16 +117,38 @@ final class MaverickSshAuthentication {
             provider.configure(authenticators, interaction);
         }
         SshClient client = builder.build();
+        if (audit != null) {
+            try {
+                audit.connected(client);
+            } catch (RuntimeException ignored) {
+                // Audit reporting must not change the connection result.
+            }
+        }
         Duration timeout = interaction == null ? Duration.ofSeconds(30) : Duration.ofHours(1);
         try {
             if (interaction != null) interaction.connection(client.getConnection());
-            for (var authenticator : authenticators) {
+            for (var authentication : authenticators) {
                 if (!client.isConnected() || client.isAuthenticated()) break;
+                var authenticator = authentication.delegate();
                 if (authenticator instanceof LocalAgentAuthenticator agent && !agent.available()) continue;
-                boolean accepted = client.authenticate(timeout, authenticator).success();
-                if (interaction != null && (authenticator instanceof com.sshtools.client.PasswordAuthenticator
-                        || authenticator instanceof com.sshtools.client.PrivateKeyFileAuthenticator)) {
-                    interaction.credentialResult(accepted);
+                boolean accepted = false;
+                try {
+                    accepted = client.authenticate(timeout, authenticator).success();
+                } finally {
+                    var credential = authentication.credential();
+                    if (credential.attempted) {
+                        if (audit != null) {
+                            try {
+                                audit.authentication(authentication.method(), accepted, credential.fingerprint);
+                            } catch (RuntimeException ignored) {
+                                // Audit reporting must not change the authentication result.
+                            }
+                        }
+                        if (interaction != null && (authenticator instanceof com.sshtools.client.PasswordAuthenticator
+                                || authenticator instanceof com.sshtools.client.PrivateKeyFileAuthenticator)) {
+                            interaction.credentialResult(accepted);
+                        }
+                    }
                 }
             }
             return client;
@@ -86,19 +156,28 @@ final class MaverickSshAuthentication {
             client.close();
             throw exception;
         } finally {
-            authenticators.forEach(authenticator -> {
-                if (authenticator instanceof LocalAgentAuthenticator agent) agent.close();
+            authenticators.forEach(authentication -> {
+                if (authentication.delegate() instanceof LocalAgentAuthenticator agent) agent.close();
             });
         }
     }
 
-    private static void configureKey(List<com.sshtools.client.ClientAuthenticator> authenticators, LocalSshConfig config, SshConnectionGate.Target target,
+    private static void configureKey(List<Authenticator> authenticators, LocalSshConfig config, SshConnectionGate.Target target,
             SshAuthenticationBroker.Interaction interaction) throws Exception {
         if (target != null && target.privateKey() != null) {
             byte[] key = target.privateKey().getBytes(StandardCharsets.UTF_8);
             try {
-                authenticators.add(new com.sshtools.client.KeyPairAuthenticator(
-                        com.sshtools.common.publickey.SshPrivateKeyFileFactory.parse(key).toKeyPair(target.passphrase())));
+                var credential = new CredentialAttempt();
+                var pair = com.sshtools.common.publickey.SshPrivateKeyFileFactory.parse(key)
+                        .toKeyPair(target.passphrase());
+                authenticators.add(new Authenticator("publickey", new com.sshtools.client.KeyPairAuthenticator(pair) {
+                    @Override
+                    protected com.sshtools.common.ssh.components.SshPublicKey getNextKey() {
+                        var key = super.getNextKey();
+                        credential.capture(key);
+                        return key;
+                    }
+                }, credential));
             } finally {
                 Arrays.fill(key, (byte) 0);
             }
@@ -114,16 +193,35 @@ final class MaverickSshAuthentication {
                         input.transferTo(java.io.OutputStream.nullOutputStream());
                     }
                     String keyId = java.util.HexFormat.of().formatHex(digest.digest());
-                    authenticators.add(new com.sshtools.client.PrivateKeyFileAuthenticator(identity, info -> {
+                    var credential = new CredentialAttempt();
+                    authenticators.add(new Authenticator("publickey",
+                            new PrivateKeyFileAuthenticator(identity, info -> {
                         try {
                             return interaction.keyPassphrase(keyId, "Passphrase for " + identity.getFileName() + ":").getFirst();
                         } catch (Exception exception) {
                             throw new IllegalStateException("SSH authentication interaction ended");
                         }
-                    }));
+                    }) {
+                        @Override
+                        protected com.sshtools.common.ssh.components.SshPublicKey getNextKey()
+                                throws java.io.IOException {
+                            var key = super.getNextKey();
+                            credential.capture(key);
+                            return key;
+                        }
+                    }, credential));
                 }
             } else {
-                authenticators.add(new com.sshtools.client.KeyPairAuthenticator(key.toKeyPair(null)));
+                var credential = new CredentialAttempt();
+                authenticators.add(new Authenticator("publickey",
+                        new com.sshtools.client.KeyPairAuthenticator(key.toKeyPair(null)) {
+                            @Override
+                            protected com.sshtools.common.ssh.components.SshPublicKey getNextKey() {
+                                var publicKey = super.getNextKey();
+                                credential.capture(publicKey);
+                                return publicKey;
+                            }
+                        }, credential));
             }
             return;
         }
@@ -137,7 +235,8 @@ final class MaverickSshAuthentication {
         }
     }
 
-    private static KeyboardInteractiveCallback keyboard(SshAuthenticationBroker.Interaction human) {
+    private static KeyboardInteractiveCallback keyboard(SshAuthenticationBroker.Interaction human,
+            CredentialAttempt credential) {
         return new KeyboardInteractiveCallback() {
             @Override
             public void init(SshConnection connection) {}
@@ -149,6 +248,7 @@ final class MaverickSshAuthentication {
                     if (prompts.length > 0) {
                         var values = human.request("keyboard-interactive",
                                 Arrays.stream(prompts).map(KeyboardInteractivePrompt::getPrompt).toList());
+                        credential.supplied();
                         for (int i = 0; i < prompts.length; i++) prompts[i].setResponse(values.get(i));
                     }
                     completion.complete();

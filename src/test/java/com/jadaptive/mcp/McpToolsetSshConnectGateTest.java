@@ -133,7 +133,7 @@ class McpToolsetSshConnectGateTest {
     }
 
     @Test
-    void immediateConnectionAuditsOnlyAfterHandleRegistrationAndObservesDisconnect() throws Exception {
+    void connectionAuditsStartAtKeyExchangeAndObserveAuthenticationAndDisconnect() throws Exception {
         int sshPort;
         try (var probe = new ServerSocket(0)) {
             sshPort = probe.getLocalPort();
@@ -154,7 +154,8 @@ class McpToolsetSshConnectGateTest {
                     .addUser("coder", "test-password".toCharArray()));
             server.start();
             runtime.setSshConnectionGate((host, port, username) ->
-                    new SshConnectionGate.Target("127.0.0.1", sshPort, "test-password", null, null));
+                    new SshConnectionGate.Target("127.0.0.1", sshPort,
+                            host.equals("fixture-bad") ? "wrong-password" : "test-password", null, null));
             runtime.setSshAudit(new SshToolAudit.Listener() {
                 @Override
                 public void accept(SshToolAudit event) {
@@ -187,18 +188,40 @@ class McpToolsetSshConnectGateTest {
                 assertEquals("Success", opened.status());
                 assertEquals("coder@fixture:22", opened.target());
                 assertEquals("Direct", opened.transport());
+                assertTrue(opened.context().startsWith("KEX: "));
+                assertTrue(opened.context().contains("\nHost key: "));
+                assertTrue(opened.context().contains(
+                        "\nClient -> Server: cipher="));
+                assertTrue(opened.context().contains(
+                        "\nServer -> Client: cipher="));
+                var authentication = events.stream()
+                        .filter(event -> "ssh_authentication".equals(event.event()))
+                        .filter(event -> "method password".equals(event.context()))
+                        .findFirst().orElseThrow();
+                assertEquals("Success", authentication.status());
+                assertEquals("method password", authentication.context());
 
                 var closed = client.callTool(new McpSchema.CallToolRequest("ssh_close",
                         Map.of("sshHandle", payload.get("sshHandle"))));
                 assertFalse(Boolean.TRUE.equals(closed.isError()), closed::toString);
+
+                var rejected = client.callTool(new McpSchema.CallToolRequest("ssh_connect",
+                        Map.of("host", "fixture-bad", "username", "coder")));
+                assertTrue(Boolean.TRUE.equals(rejected.isError()), rejected::toString);
+                assertEquals(2, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+                assertEquals("Failed", events.stream()
+                        .filter(event -> "ssh_authentication".equals(event.event()))
+                        .filter(event -> "method password".equals(event.context()))
+                        .reduce((first, second) -> second).orElseThrow().status());
+                assertFalse(events.toString().contains("wrong-password"));
             }
             long deadline = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
-            while ((lifecycle.get() < 2
-                    || events.stream().noneMatch(event -> "ssh_disconnected".equals(event.event())))
+            while ((lifecycle.get() < 4
+                    || events.stream().filter(event -> "ssh_disconnected".equals(event.event())).count() < 2)
                     && System.nanoTime() < deadline) Thread.sleep(20);
-            assertEquals(2, lifecycle.get());
-            assertEquals(1, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
-            assertEquals(1, events.stream().filter(event -> "ssh_disconnected".equals(event.event())).count());
+            assertEquals(4, lifecycle.get());
+            assertEquals(2, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            assertEquals(2, events.stream().filter(event -> "ssh_disconnected".equals(event.event())).count());
         } finally {
             if (originalKnownHosts == null) System.clearProperty("maverick.auth.known-hosts");
             else System.setProperty("maverick.auth.known-hosts", originalKnownHosts);

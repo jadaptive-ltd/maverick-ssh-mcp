@@ -6,12 +6,22 @@ import com.sshtools.common.publickey.SignatureGenerator;
 import com.sshtools.common.ssh.components.SshKeyPair;
 import com.sshtools.common.ssh.components.SshPublicKey;
 import java.io.IOException;
+import java.util.function.Consumer;
 
 /** Tries one agent identity to keep server authentication attempt counts bounded. */
 final class LocalAgentAuthenticator extends PublicKeyAuthenticator implements AutoCloseable {
     private SshAgentClient agent;
     private SshPublicKey key;
     private boolean attempted;
+    private final Consumer<SshPublicKey> keyObserver;
+
+    LocalAgentAuthenticator() {
+        this(ignored -> {});
+    }
+
+    LocalAgentAuthenticator(Consumer<SshPublicKey> keyObserver) {
+        this.keyObserver = keyObserver;
+    }
 
     boolean available() {
         if (System.getenv("SSH_AUTH_SOCK") == null) return false;
@@ -29,6 +39,7 @@ final class LocalAgentAuthenticator extends PublicKeyAuthenticator implements Au
     protected SshPublicKey getNextKey() {
         if (attempted) return null;
         attempted = true;
+        keyObserver.accept(key);
         return key;
     }
 

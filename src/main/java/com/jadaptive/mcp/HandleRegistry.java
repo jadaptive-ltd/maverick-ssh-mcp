@@ -4,6 +4,8 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -24,9 +26,23 @@ import com.sshtools.common.forwarding.ForwardingHandle;
 
 public final class HandleRegistry implements Closeable {
 
+    static final Duration AUDIT_TOMBSTONE_RETENTION = Duration.ofMinutes(5);
+    static final int AUDIT_TOMBSTONE_LIMIT = 256;
+
     private boolean closed;
+    private final Clock clock;
     private final ThreadLocal<String> currentOwner = new ThreadLocal<>();
     private final ConcurrentMap<String, String> clientOwners = new ConcurrentHashMap<>();
+    private final AuditTargetCache auditTargets;
+
+    public HandleRegistry() {
+        this(Clock.systemUTC());
+    }
+
+    HandleRegistry(Clock clock) {
+        this.clock = clock;
+        this.auditTargets = new AuditTargetCache(clock);
+    }
 
     <T> T inSession(String owner, java.util.function.Supplier<T> action) {
         String previous = currentOwner.get();
@@ -65,7 +81,9 @@ public final class HandleRegistry implements Closeable {
     synchronized String registerProcess(ManagedShellProcess process) {
         purgeProcesses();
         if (processes.size() >= 128) throw new IllegalStateException("Shell process capacity reached");
-        return put(processes, process, "process");
+        String id = put(processes, process, "process");
+        inheritAuditDestination(id, process.shellHandle);
+        return id;
     }
 
     private void purgeProcesses() {
@@ -118,6 +136,7 @@ public final class HandleRegistry implements Closeable {
 
     String registerSsh(SshClient client) {
         String id = put(sshClients, client, "ssh");
+        snapshotSshAuditDestination(id, client);
         var connection = client.getConnection();
         if (connection != null && connection.getDisconnectFuture() != null) {
             connection.getDisconnectFuture().addFutureListener(done -> {
@@ -139,6 +158,7 @@ public final class HandleRegistry implements Closeable {
         String shellHandle = put(shells, channel, "terminal");
         if (sshHandle != null) {
             shellSshOwners.put(shellHandle, sshHandle);
+            inheritAuditDestination(shellHandle, sshHandle);
         }
         if (interactive) {
             interactiveShells.add(shellHandle);
@@ -154,6 +174,7 @@ public final class HandleRegistry implements Closeable {
         String expectShellHandle = put(expectShells, shell, "shell");
         if (shellHandle != null) {
             expectShellOwners.put(expectShellHandle, shellHandle);
+            inheritAuditDestination(expectShellHandle, shellHandle);
         }
         return expectShellHandle;
     }
@@ -217,7 +238,10 @@ public final class HandleRegistry implements Closeable {
 
     String registerSftp(SftpClient client, String sshHandle) {
         String id = put(sftpClients, client, "sftp");
-        if (sshHandle != null) sftpSshOwners.put(id, sshHandle);
+        if (sshHandle != null) {
+            sftpSshOwners.put(id, sshHandle);
+            inheritAuditDestination(id, sshHandle);
+        }
         return id;
     }
 
@@ -227,6 +251,7 @@ public final class HandleRegistry implements Closeable {
     String registerSftpFile(SftpHandle handle, String sftpHandle, String path) {
         String id = put(sftpFiles, handle, "sftpfile");
         sftpAuditContexts.put(id, new SftpAuditContext(sftpHandle, path));
+        inheritAuditDestination(id, sftpHandle);
         return id;
     }
 
@@ -238,6 +263,12 @@ public final class HandleRegistry implements Closeable {
 
     String registerTunnel(ForwardingHandle tunnel) {
         return put(tunnels, tunnel, "tunnel");
+    }
+
+    String registerTunnel(ForwardingHandle tunnel, String sshHandle) {
+        String id = registerTunnel(tunnel);
+        inheritAuditDestination(id, sshHandle);
+        return id;
     }
 
     String registerSocket(Socket socket) {
@@ -319,6 +350,26 @@ public final class HandleRegistry implements Closeable {
         }
         return Optional.of(new ExecutionContext(sessionId, sshHandle, host, port, identity, operatingSystem,
                 privilegeChain, persistent));
+    }
+
+    /**
+     * Resolves the immutable destination associated with supplied handles for audit reporting only.
+     * Expired or foreign tombstones are not resolved.
+     */
+    Optional<String> auditTarget(Map<String, Object> args, String owner) {
+        if (args == null || owner == null) return Optional.empty();
+        String destination = null;
+        boolean found = false;
+        for (var entry : args.entrySet()) {
+            if (!entry.getKey().endsWith("Handle")) continue;
+            if (!(entry.getValue() instanceof String id) || id.isBlank()) return Optional.empty();
+            found = true;
+            Optional<String> audit = auditTargets.target(id, owner);
+            if (audit.isEmpty()) return Optional.empty();
+            if (destination == null) destination = audit.orElseThrow();
+            else if (!destination.equals(audit.orElseThrow())) return Optional.empty();
+        }
+        return found ? Optional.ofNullable(destination) : Optional.empty();
     }
 
     private String logicalShellHandle(Map<String, Object> args) {
@@ -499,7 +550,7 @@ public final class HandleRegistry implements Closeable {
     private synchronized <T> String put(ConcurrentMap<String, T> map, T value, String prefix) {
         String id = prefix + "-" + UUID.randomUUID();
         map.put(id, value);
-        created.put(id, Instant.now());
+        created.put(id, clock.instant());
         String owner = currentOwner.get();
         if (owner != null) clientOwners.put(id, owner);
         if (closed) {
@@ -517,7 +568,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     private void removeShell(String id) {
-        shells.remove(id);
+        if (shells.remove(id) != null) retireAuditDestination(id);
         created.remove(id);
         clientOwners.remove(id);
         shellSshOwners.remove(id);
@@ -525,7 +576,7 @@ public final class HandleRegistry implements Closeable {
     }
 
     private void removeExpectShell(String id) {
-        expectShells.remove(id);
+        if (expectShells.remove(id) != null) retireAuditDestination(id);
         created.remove(id);
         clientOwners.remove(id);
         expectShellOwners.remove(id);
@@ -548,6 +599,7 @@ public final class HandleRegistry implements Closeable {
         if (value == null) {
             return false;
         }
+        retireAuditDestination(id);
         try {
             if (value instanceof ForwardingHandle handle) {
                 handle.close();
@@ -568,6 +620,88 @@ public final class HandleRegistry implements Closeable {
         }
         catch (Exception e) {
             return false;
+        }
+    }
+
+    private void snapshotSshAuditDestination(String id, SshClient client) {
+        String owner = clientOwners.get(id);
+        if (owner == null) return;
+        String host;
+        int port;
+        String username;
+        try {
+            host = client.getHost();
+            port = client.getPort();
+            username = client.getContext().getUsername();
+        }
+        catch (RuntimeException ignored) {
+            return;
+        }
+        if (host == null || host.isBlank() || username == null || username.isBlank()
+                || host.codePoints().anyMatch(Character::isISOControl)
+                || username.codePoints().anyMatch(Character::isISOControl)
+                || port < 1 || port > 65535) {
+            return;
+        }
+        String address = host.contains(":") ? "[" + host + "]" : host;
+        auditTargets.record(id, owner, username + "@" + address + ":" + port);
+    }
+
+    private void inheritAuditDestination(String id, String parentId) {
+        if (id != null && parentId != null) auditTargets.inherit(id, parentId, clientOwners.get(id));
+    }
+
+    private void retireAuditDestination(String id) {
+        auditTargets.retire(id);
+    }
+
+    static final class AuditTargetCache {
+        private record AuditDestination(String owner, String target) {}
+        private record AuditTombstone(AuditDestination destination, Instant expiresAt) {}
+
+        private final Clock clock;
+        private final ConcurrentMap<String, AuditDestination> active = new ConcurrentHashMap<>();
+        private final Map<String, AuditTombstone> tombstones = new LinkedHashMap<>();
+
+        AuditTargetCache(Clock clock) {
+            this.clock = clock;
+        }
+
+        void record(String id, String owner, String target) {
+            active.put(id, new AuditDestination(owner, target));
+        }
+
+        void inherit(String id, String parentId, String owner) {
+            AuditDestination destination = active.get(parentId);
+            if (destination != null && destination.owner().equals(owner)) active.put(id, destination);
+        }
+
+        synchronized void retire(String id) {
+            AuditDestination destination = active.remove(id);
+            if (destination == null) return;
+            Instant now = clock.instant();
+            purge(now);
+            tombstones.remove(id);
+            while (tombstones.size() >= AUDIT_TOMBSTONE_LIMIT) {
+                tombstones.remove(tombstones.keySet().iterator().next());
+            }
+            tombstones.put(id, new AuditTombstone(destination, now.plus(AUDIT_TOMBSTONE_RETENTION)));
+        }
+
+        synchronized Optional<String> target(String id, String owner) {
+            AuditDestination destination = active.get(id);
+            if (destination == null) {
+                Instant now = clock.instant();
+                purge(now);
+                AuditTombstone tombstone = tombstones.get(id);
+                destination = tombstone == null ? null : tombstone.destination();
+            }
+            return destination != null && owner.equals(destination.owner())
+                    ? Optional.of(destination.target()) : Optional.empty();
+        }
+
+        private void purge(Instant now) {
+            tombstones.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
         }
     }
 }

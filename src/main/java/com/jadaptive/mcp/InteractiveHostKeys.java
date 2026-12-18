@@ -33,7 +33,7 @@ final class InteractiveHostKeys {
                         || !destination.matches("[a-zA-Z0-9_.:%\\[\\]-]+")) return false;
                 var replacement = replacement(snapshot, key);
                 boolean changed = verification.changed || !replacement.previous().isEmpty();
-                String fingerprint = key.getFingerprint();
+                String fingerprint = SshAuditMetadata.fingerprint(key);
                 if (!interaction.approveHostKey(changed, key.getAlgorithm(), fingerprint, replacement.previous())) return false;
                 persist(snapshot, replacement.contents());
             }

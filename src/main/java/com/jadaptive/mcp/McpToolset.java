@@ -520,7 +520,7 @@ final class McpToolset {
             if (gate == null) builder.withPolicies(ForwardingPolicyBuilder.create().allowAll().build());
             if (broker == null) {
                 var connection = MaverickSshAuthentication.connect(builder, destination, destinationPort,
-                        target, teams, null, idleTimeout);
+                        target, teams, null, idleTimeout, audit);
                 if (!connection.isAuthenticated()) {
                     connection.close();
                     return error("SSH authentication failed.");
@@ -529,7 +529,7 @@ final class McpToolset {
             }
             var request = broker.start(owner, destination, destinationPort, username, audit, interaction ->
                     admit(gate, target, MaverickSshAuthentication.connect(builder, destination, destinationPort,
-                            target, teams, interaction, idleTimeout)));
+                            target, teams, interaction, idleTimeout, audit)));
             if (audit instanceof ConnectionAuditAttempt attempt) attempt.deferred();
             request.initial();
             return ok(request.complete(registry));
@@ -1803,7 +1803,7 @@ final class McpToolset {
             }
 
             ForwardingHandle tunnel = ssh.get().bindLocal(builder.build());
-            String tunnelHandle = registry.registerTunnel(tunnel);
+            String tunnelHandle = registry.registerTunnel(tunnel, sshHandle);
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("tunnelHandle", tunnelHandle);
             payload.put("type", "local");
@@ -1841,7 +1841,7 @@ final class McpToolset {
             }
 
             ForwardingHandle tunnel = ssh.get().bindRemote(builder.build());
-            String tunnelHandle = registry.registerTunnel(tunnel);
+            String tunnelHandle = registry.registerTunnel(tunnel, sshHandle);
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("tunnelHandle", tunnelHandle);
             payload.put("type", "remote");
@@ -1981,12 +1981,7 @@ final class McpToolset {
                     ? map : Map.of();
             if (Boolean.TRUE.equals(result == null ? null : result.isError())
                     || !isPendingConnectionGate(values)) {
-                SshClient connection = null;
-                if (values.get("sshHandle") instanceof String handle) {
-                    connection = registry.ssh(handle).orElse(null);
-                }
-                if (connection == null) attempt.failed();
-                else attempt.succeeded(connection);
+                attempt.failed();
             }
         }
         return result;
@@ -2031,14 +2026,15 @@ final class McpToolset {
         }
 
         @Override
-        public void hostKeyDecision(boolean accepted) {
-            emit("ssh_host_key", accepted ? "Success" : "Failed", null);
+        public void hostKeyDecision(boolean accepted, String fingerprint) {
+            emit("ssh_host_key", accepted ? "Success" : "Failed", fingerprint, null);
         }
 
         @Override
-        public void succeeded(SshClient client) {
+        public void connected(SshClient client) {
             if (finalized.compareAndSet(false, true)) {
-                SshToolAudit event = emit("ssh_connect", "Success", null);
+                SshToolAudit event = emit("ssh_connect", "Success",
+                        SshAuditMetadata.connection(client.getConnection()), null);
                 try {
                     observeDisconnect(client, event, audit);
                 } catch (RuntimeException ignored) {
@@ -2049,12 +2045,24 @@ final class McpToolset {
 
         @Override
         public void failed() {
-            if (finalized.compareAndSet(false, true)) emit("ssh_connect", "Failed", null);
+            if (finalized.compareAndSet(false, true)) emit("ssh_connect", "Failed", "", null);
         }
 
-        private SshToolAudit emit(String eventName, String status, Integer exitCode) {
+        @Override
+        public void authentication(String method, boolean accepted, String publicKeyFingerprint) {
+            if (!Set.of("password", "publickey", "agent", "ssh-teams", "keyboard-interactive")
+                    .contains(method)) return;
+            String context = "method " + method;
+            if (Set.of("publickey", "agent", "ssh-teams").contains(method)
+                    && publicKeyFingerprint != null && !publicKeyFingerprint.isBlank()) {
+                context += "\n" + publicKeyFingerprint;
+            }
+            emit("ssh_authentication", accepted ? "Success" : "Failed", context, null);
+        }
+
+        private SshToolAudit emit(String eventName, String status, String context, Integer exitCode) {
             var event = new SshToolAudit(java.time.Instant.now(), source, sourceIp, transport,
-                    eventName, "", target, status, exitCode);
+                    eventName, context, target, status, exitCode);
             try {
                 audit.accept(event);
             } catch (RuntimeException ignored) {
@@ -2069,23 +2077,17 @@ final class McpToolset {
             java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request, ToolExecutor executor) {
         String owner = ownerOf(exchange);
         String name = request.name();
-        if (audit == null || name.equals("ssh_connect")
+        if (audit == null || name.equals("ssh_connect") || name.startsWith("ssh_auth_")
                 || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {
             return runGated(toolGate, registry, owner, request, executor);
         }
         Map<String, Object> args = toolArgs(request);
-        Optional<String> violation = CommandBoundary.checkCommandLength(name, args);
-        if (violation.isPresent()) {
-            return error(violation.get());
-        }
-        boolean owned = false;
-        ExecutionContext target = null;
+        Optional<String> destination = Optional.empty();
         String context = "";
         try {
-            owned = registry.handlesBelongTo(args, owner);
-            if (owned) {
-                target = registry.executionContext(args).orElse(null);
+            destination = registry.auditTarget(args, owner);
+            if (destination.isPresent() && CommandBoundary.checkCommandLength(name, args).isEmpty()) {
                 context = auditContext(name, args, registry);
             }
         } catch (RuntimeException ignored) {
@@ -2102,20 +2104,21 @@ final class McpToolset {
                 Integer exit = values.get("exitCode") instanceof Number code ? code.intValue() : null;
                 String operationStatus = String.valueOf(values.get("status"));
                 String status = result == null || Boolean.TRUE.equals(result.isError())
-                        || exit != null && exit != 0 || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
+                        || exit != null && exit != 0
+                        || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
                         ? "Failed" : switch (operationStatus) {
                             case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
                             case "processing", "starting", "running" -> "Started";
                             default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
                         };
-                String destination = target == null ? "" : auditTarget(target.identity(), target.targetHost(), target.targetPort());
                 var transport = exchange.transportContext();
-                boolean bridge = Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
-                Object ip = transport.get(McpRuntime.AUDIT_SOURCE_IP);
+                boolean bridge = transport != null
+                        && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
+                Object ip = transport == null ? null : transport.get(McpRuntime.AUDIT_SOURCE_IP);
                 var client = exchange.getClientInfo();
                 var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
                         ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                        name, context, destination, status, exit);
+                        name, context, destination.orElse("Unknown"), status, exit);
                 audit.accept(event);
             } catch (RuntimeException ignored) {
                 // An audit failure must not change the tool result.
