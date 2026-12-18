@@ -143,7 +143,8 @@ final class LocalBrowserInteraction implements AutoCloseable {
                 .append("</td></tr>");
         if (request.input() != null) {
             var input = request.input();
-            html.append("<tr><td>Command</td><td>").append(escape(input.command()))
+            html.append("<tr><td>Command</td><td><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere;margin:0\">")
+                    .append(escape(input.command())).append("</pre>")
                     .append("</td></tr><tr><td>Line ending</td><td>").append(escape(input.eol()))
                     .append("</td></tr><tr><td colspan=\"2\">").append(escape(input.description())).append("</td></tr>");
             for (var link : input.links()) {

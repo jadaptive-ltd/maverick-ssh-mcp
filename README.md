@@ -187,32 +187,68 @@ ExpectShell methods in `StandardGatedTool` are retained for compatibility, but t
 
 ### Secure interactive input
 
-For Google Cloud login, open a top-level shell and call `shell_exec` with
-`secureInput: true` and the exact command `gcloud auth login --no-launch-browser`
-or `~/google-cloud-sdk/bin/gcloud auth login --no-launch-browser`. The server
-runs the command in a separate SSH exec channel without a PTY. It starts in the
-remote user's default environment, independently of the open terminal.
+Set `secureInput: true` explicitly in `shell_exec` to start an eligible command
+in a separate SSH exec channel without a PTY. It is not supported on a nested
+shell. The command starts in the remote user's default environment,
+independently of the open terminal, and must satisfy the same command gate and
+4,096-code-point boundary as other commands.
 
 Call `shell_request_input` with the returned `processHandle`. Google sign-in
 links are detected automatically. Open the interaction page, check the SSH
-destination, command and link origin, then enter the code there. The remote
-command receives the response and can use the resulting Google credentials.
-Only do this on a host and account you trust.
+destination, full command and link origin, then enter the value there. The
+complete command must fit the approval form. Use a short script path for longer commands. The
+remote command receives the one line and can use it as intended. Only approve
+input for a host, account and command you trust; this is a user decision, not
+a credential or command-validation boundary.
 
 The response is one masked line of up to 512 characters. Choose `eol` from
 `LF` (default), `CR`, `CRLF` or `NONE`. The request lasts 5–300 seconds
 (`timeoutSeconds`, default 300), capped by the server interaction timeout.
 Poll `ssh_auth_status` using the request ID. After `delivered`, check
-`shell_process_status` for the command exit code. Both output streams are
-withheld after submission to prevent echo. Cancellation and expiry close
-the dedicated channel. Ordinary terminals cannot receive secure responses.
+`shell_process_status` for the command exit code. The server activates output
+protection before writing to stdin:
 
-Administrators can configure additional exact, single-line commands in
-`MAVERICK_INPUT_COMMANDS` and permitted HTTPS hostnames in
-`MAVERICK_INPUT_LINK_HOSTS`, one entry per line. Choose trusted executables
-that read a single value from stdin. Never allow a command interpreter.
-Optional `links` entries contain a `label` and a `url` printed by the process.
-The existing command policy still applies.
+- `MAVERICK_INPUT_OUTPUT=redact` (the default) performs exact literal
+  redaction independently on stdout and stderr, including split or repeated
+  echoes, before output is merged, retained, or returned by polling.
+- `MAVERICK_INPUT_OUTPUT=suppress` withholds both output streams after
+  submission. The alias `strict` has the same effect, and an unknown
+  value fails closed to suppression.
+
+Non-secret output and process status remain available. Redaction is literal:
+it cannot recognize transformed, encoded, delimiter-inserted, or otherwise
+derived versions of a value. Suppression is therefore preferable
+when any echo transformation is possible. Cancellation and expiry close the
+dedicated channel. Ordinary terminals cannot receive secure responses.
+
+`MAVERICK_INPUT_POLICY` controls command eligibility:
+
+- `user-approved` (the default when neither input variable is configured)
+  permits any otherwise authorized, display-safe single-line command.
+  The process starts first. Delivering input requires a separate user approval.
+- `restricted` permits the exact existing `MAVERICK_INPUT_COMMANDS` entries
+  plus `gcloud auth login --no-launch-browser` and
+  `~/google-cloud-sdk/bin/gcloud auth login --no-launch-browser`.
+- `disabled` permits no secure-input commands.
+
+If `MAVERICK_INPUT_COMMANDS` is present and `MAVERICK_INPUT_POLICY` is absent,
+the legacy list implies `restricted`. An explicit policy takes precedence.
+Invalid policy values fail closed. Command entries are one exact command per
+line; the existing command policy still applies in every mode.
+
+For Google Cloud, use an exact command above. Google login links retain the
+existing HTTPS, host, path and observed-URL checks. Administrators can permit
+additional HTTPS hostnames for non-Google commands in
+`MAVERICK_INPUT_LINK_HOSTS`, one entry per line. Optional `links` entries
+contain a `label` and a `url` printed by the process.
+
+Secure input is for a trusted executable which reads one value from stdin. Do
+not approve command interpreters, package-manager hooks, downloaded or
+unreviewed scripts, wrappers that execute arbitrary code, or commands whose
+output derives secrets. The feature protects delivery from the MCP client and
+ordinary PTY echo; it does not make an untrusted remote program or script
+safe. The exact input can still be retained or exfiltrated by the program and
+may be present in remote process state.
 
 ### Ephemeral SSH Certificates
 

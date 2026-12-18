@@ -256,9 +256,9 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Use secureInput=true for approved single-input commands on a fresh non-PTY exec channel (no inherited cwd). Then use shell_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Explicit secureInput=true starts an eligible single-line command on a fresh non-PTY exec channel (no inherited cwd); policy and a local authenticated user still control the one masked input line. Then use shell_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secureInput":{"type":"boolean","default":false},"confirm":{"type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secureInput":{"description":"Explicitly request the isolated secure input channel and authenticated local approval. Policy may disable or restrict this capability.","type":"boolean","default":false},"confirm":{"type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec")));
 
@@ -286,7 +286,7 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("shell_request_input", "Request one masked line directly from the user for a running secureInput process. Show only the returned approval URL. Never request secrets in chat. Google Cloud login links come from the command. Poll ssh_auth_status until delivered, then check shell_process_status for exit code. Output after submission is withheld.",
+        spec.toolCall(tool("shell_request_input", "Request exactly one masked line directly from an authenticated local user for a running secureInput process. The approval shows the complete command. Show only the returned approval URL. Never request secrets in chat. Google Cloud login links come from the command and retain trusted-origin checks. Poll ssh_auth_status until delivered, then check shell_process_status for exit code. Echoes are redacted per output stream by default, or all post-input output is suppressed by policy.",
                 """
                 {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
                   "processHandle":{"type":"string"},"title":{"type":"string","maxLength":100},
@@ -1253,7 +1253,8 @@ final class McpToolset {
         var shell = registry.expectShell(handle).orElse(null);
         String terminal = registry.terminalHandle(args);
         if (shell == null || terminal == null) return error("Use a shellHandle returned by shell_open or shell_open_child.");
-        if (command.isBlank() || command.length() > 8192 || command.chars().anyMatch(c -> c != '\t' && Character.isISOControl(c))
+        if (command.isBlank() || command.codePointCount(0, command.length()) > CommandBoundary.MAX_COMMAND_CODE_POINTS
+                || command.chars().anyMatch(c -> c != '\t' && Character.isISOControl(c))
                 || CommandBoundary.MARKER_LITERALS.stream().anyMatch(command::contains)
                 || pattern != null && (pattern.isBlank() || pattern.length() > 256
                     || pattern.chars().anyMatch(Character::isISOControl))) {
@@ -1274,8 +1275,8 @@ final class McpToolset {
         }
         boolean isolated = operation.equals("shell_exec") && Boolean.TRUE.equals(args.get("secureInput"));
         if (isolated && (broker == null || ssh == null || registry.nestedExpectShell(handle)
-                || command.length() > 512 || command.indexOf('\t') >= 0 || !ShellInput.allowed(command))) {
-            return error("Secure input requires a configured command, a top-level shell and an interaction provider.");
+                || !ShellInput.allowed(command))) {
+            return error("Secure input is unavailable for this command policy, shell or interaction provider.");
         }
         Runnable release = registry.reserveElevation(terminal);
         Runnable close = () -> {

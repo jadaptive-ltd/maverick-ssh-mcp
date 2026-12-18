@@ -37,7 +37,11 @@ final class ManagedShellProcess {
     private SshAuthenticationBroker.Request input;
     private boolean delivered;
     private boolean suppress;
+    private ShellInput.OutputPolicy inputOutputPolicy;
     private final StringBuilder transcript = new StringBuilder();
+    private StreamOutput stdoutFilter;
+    private StreamOutput stderrFilter;
+    private StreamOutput mergedFilter;
 
     // A dedicated exec channel has no parent command interpreter to receive late stdin.
     void startDedicated(SessionChannelNG channel, String command) throws IOException {
@@ -56,16 +60,26 @@ final class ManagedShellProcess {
     }
 
     void startDedicated(Dedicated channel, String command) throws IOException {
+        startDedicated(channel, command, ShellInput.outputPolicy());
+    }
+
+    void startDedicated(Dedicated channel, String command, ShellInput.OutputPolicy outputPolicy) {
+        final StreamOutput stdout;
+        final StreamOutput stderr;
         synchronized (this) {
-            if (ended != 0) throw new IOException("Process closed");
+            if (ended != 0) throw new IllegalStateException("Process closed");
             dedicated = channel;
             this.command = command;
+            inputOutputPolicy = outputPolicy;
+            mergedFilter = new StreamOutput(outputPolicy, null);
+            stdoutFilter = stdout = new StreamOutput(outputPolicy, mergedFilter);
+            stderrFilter = stderr = new StreamOutput(outputPolicy, mergedFilter);
             state = "running";
         }
-        var err = Thread.startVirtualThread(() -> drain(channel.stderr()));
+        var err = Thread.startVirtualThread(() -> drain(channel.stderr(), stderr));
         Thread.startVirtualThread(() -> {
             try {
-                drain(channel.stdout());
+                drain(channel.stdout(), stdout);
                 err.join();
                 while (active() && !channel.isClosed()) Thread.sleep(20);
                 finish("exited", channel.exitCode());
@@ -75,11 +89,18 @@ final class ManagedShellProcess {
         });
     }
 
-    private void drain(java.io.InputStream stream) {
+    private void drain(java.io.InputStream stream, StreamOutput filter) {
         try {
             var reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
             char[] data = new char[4096];
-            for (int n; (n = reader.read(data)) != -1;) append(new String(data, 0, n));
+            for (int n; (n = reader.read(data)) != -1;) {
+                synchronized (this) {
+                    filter.append(data, n);
+                }
+            }
+            synchronized (this) {
+                filter.end();
+            }
         } catch (IOException failure) { finish("failed", null); }
     }
 
@@ -103,12 +124,18 @@ final class ManagedShellProcess {
     synchronized void deliver(SshAuthenticationBroker.Request request, String value, ShellInput.Eol eol) throws IOException {
         if (ended != 0 || dedicated == null || dedicated.isClosed() || input != request || delivered)
             throw new IOException("Input request no longer active");
-        if (value.isEmpty() || value.length() > 512 || value.chars().anyMatch(Character::isISOControl))
+        if (value.isEmpty() || value.codePointCount(0, value.length()) > 512
+                || value.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                    || Character.getType(cp) == Character.LINE_SEPARATOR
+                    || Character.getType(cp) == Character.PARAGRAPH_SEPARATOR
+                    || Character.getType(cp) == Character.SURROGATE))
             throw new IOException("Expected single-line input");
         byte[] bytes = (value + eol.suffix).getBytes(StandardCharsets.UTF_8);
         try {
-            // Suppress both streams before writing. Remote programs may echo transformed input.
-            suppress = true;
+            stdoutFilter.activate(value);
+            stderrFilter.activate(value);
+            mergedFilter.activate(value);
+            suppress = inputOutputPolicy == ShellInput.OutputPolicy.SUPPRESS;
             var stdin = dedicated.stdin();
             stdin.write(bytes);
             stdin.flush();
@@ -173,6 +200,106 @@ final class ManagedShellProcess {
         pending.delete(0, safe);
     }
 
+    private final class StreamOutput {
+        private final ShellInput.OutputPolicy policy;
+        private final StreamOutput downstream;
+        private final StringBuilder pending = new StringBuilder();
+        private char[] literal;
+
+        private StreamOutput(ShellInput.OutputPolicy policy, StreamOutput downstream) {
+            this.policy = policy;
+            this.downstream = downstream;
+        }
+
+        private void activate(String value) {
+            literal = value.toCharArray();
+        }
+
+        private void append(char[] data, int count) {
+            if (literal == null) {
+                ManagedShellProcess.this.append(new String(data, 0, count));
+                return;
+            }
+            if (policy == ShellInput.OutputPolicy.SUPPRESS) return;
+            pending.append(data, 0, count);
+            flush(false);
+        }
+
+        private void end() {
+            if (literal != null && policy == ShellInput.OutputPolicy.REDACT) flush(true);
+            clear();
+        }
+
+        private void append(String data) {
+            if (literal == null) {
+                ManagedShellProcess.this.append(data);
+                return;
+            }
+            if (policy == ShellInput.OutputPolicy.SUPPRESS) return;
+            pending.append(data);
+            flush(false);
+        }
+
+        private void flush(boolean endOfStream) {
+            int match;
+            while ((match = matchIndex()) >= 0) {
+                emit(pending.substring(0, match));
+                emitMarker("[redacted]");
+                discard(match + literal.length);
+            }
+            int safe = endOfStream ? pending.length() : pending.length() - prefixSuffixLength();
+            if (safe > 0) {
+                emit(pending.substring(0, safe));
+                discard(safe);
+            }
+        }
+
+        private int prefixSuffixLength() {
+            int length = Math.min(pending.length(), literal.length - 1);
+            for (; length > 0; length--) {
+                int index = 0;
+                while (index < length && pending.charAt(pending.length() - length + index) == literal[index]) index++;
+                if (index == length) return length;
+            }
+            return 0;
+        }
+
+        private void emit(String data) {
+            if (data.isEmpty()) return;
+            if (downstream == null) ManagedShellProcess.this.append(data);
+            else downstream.append(data);
+        }
+
+        private void emitMarker(String marker) {
+            if (downstream != null && downstream.literal != null
+                    && downstream.policy == ShellInput.OutputPolicy.REDACT) {
+                downstream.flush(true);
+            }
+            ManagedShellProcess.this.append(marker);
+        }
+
+        private int matchIndex() {
+            if (literal.length == 0 || pending.length() < literal.length) return -1;
+            for (int start = 0; start <= pending.length() - literal.length; start++) {
+                int offset = 0;
+                while (offset < literal.length && pending.charAt(start + offset) == literal[offset]) offset++;
+                if (offset == literal.length) return start;
+            }
+            return -1;
+        }
+
+        private void clear() {
+            if (literal != null) java.util.Arrays.fill(literal, '\0');
+            literal = null;
+            discard(pending.length());
+        }
+
+        private void discard(int count) {
+            for (int index = 0; index < count; index++) pending.setCharAt(index, '\0');
+            pending.delete(0, count);
+        }
+    }
+
     private synchronized void append(String data) {
         if (ended != 0) return;
         if (dedicated != null) {
@@ -193,6 +320,7 @@ final class ManagedShellProcess {
         if (ended != 0) return;
         state = result;
         exitCode = code;
+        if (mergedFilter != null) mergedFilter.end();
         ended = System.nanoTime();
         process = null;
         if (dedicated != null) {
@@ -201,6 +329,11 @@ final class ManagedShellProcess {
             var pending = input;
             input = null;
             transcript.setLength(0);
+            if (stdoutFilter != null) stdoutFilter.clear();
+            if (stderrFilter != null) stderrFilter.clear();
+            stdoutFilter = null;
+            stderrFilter = null;
+            mergedFilter = null;
             Thread.startVirtualThread(() -> {
                 if (pending != null) pending.fail("cancelled");
                 channel.close();
