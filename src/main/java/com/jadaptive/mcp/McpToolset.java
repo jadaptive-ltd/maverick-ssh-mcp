@@ -148,7 +148,7 @@ final class McpToolset {
                 ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open."
                 : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open.",
                 """
-                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
+                {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"type":"integer","description":"Defaults to 300000 for interactive approval and 30000 otherwise."},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
                 (exchange, request) -> runGatedSshConnect(toolGate, registry, exchange, audit, request,
                         (args, connectionAudit) -> sshConnect(args, registry, sshTeamService, sshConnectionGate,
@@ -499,13 +499,13 @@ final class McpToolset {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
             String username = stringArg(args, "username", true);
-            int timeout = intArg(args, "connectTimeoutMs", 30_000);
+            int timeout = intArg(args, "connectTimeoutMs", broker == null ? 30_000 : 300_000);
             Integer idleTimeout = args.containsKey("idleConnectionTimeoutSeconds")
                     ? intArg(args, "idleConnectionTimeoutSeconds", 0) : null;
             if (owner == null || host.isBlank() || username.isBlank()
                     || host.codePoints().anyMatch(Character::isISOControl)
                     || username.codePoints().anyMatch(Character::isISOControl)
-                    || port < 1 || port > 65535 || timeout < 1 || timeout > 60_000
+                    || port < 1 || port > 65535 || timeout < 1 || timeout > (broker == null ? 60_000 : 300_000)
                     || idleTimeout != null && idleTimeout < 0) return error("Invalid SSH destination or timeout.");
             SshConnectionGate.Target target = gate == null ? null
                     : gate.authorize(host, args.containsKey("port") ? port : null, username);
