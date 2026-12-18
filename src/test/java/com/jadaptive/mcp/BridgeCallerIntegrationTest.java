@@ -43,6 +43,8 @@ class BridgeCallerIntegrationTest {
         Files.writeString(known, "[127.0.0.1]:" + sshPort + " "
                 + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + System.lineSeparator());
         String before = System.setProperty("maverick.auth.known-hosts", known.toString());
+        var audits = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
+        var lifecycle = new java.util.concurrent.atomic.AtomicInteger();
         try (var server = new SshServer("127.0.0.1", sshPort);
                 var runtime = new McpRuntime(new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams"))),
                         new DumbToolGate(), McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", "direct")) {
@@ -51,6 +53,22 @@ class BridgeCallerIntegrationTest {
             server.start();
             runtime.setPersistentStateDirectory(directory);
             runtime.setBridgeBearerTokenValidator("bridge"::equals);
+            runtime.setSshAudit(new SshToolAudit.Listener() {
+                @Override
+                public void accept(SshToolAudit event) {
+                    audits.add(event);
+                }
+
+                @Override
+                public void connected(SshToolAudit.Connection connection) {
+                    lifecycle.incrementAndGet();
+                }
+
+                @Override
+                public void disconnected(SshToolAudit.Connection connection) {
+                    lifecycle.incrementAndGet();
+                }
+            });
             runtime.enableLocalAuthentication(Duration.ofSeconds(45), new InteractionProvider() {
                 public String name() { return "fixture"; }
                 public AutoCloseable start(Requests requests) {
@@ -64,6 +82,7 @@ class BridgeCallerIntegrationTest {
             String id = (String) connect.get("requestId");
             assertNotNull(id, connect::toString);
             Map<String,Object> request = Map.of("requestId", id);
+            assertEquals(0, audits.stream().filter(event -> event.event().startsWith("ssh_")).count());
             assertEquals("authentication_required", AuthenticationWait.ready(() -> ok("ssh_auth_status", request)).get("status"));
             denied("bridge", BOB, "ssh_auth_cancel", request);
             denied("direct", ALICE, "ssh_auth_status", request);
@@ -73,14 +92,138 @@ class BridgeCallerIntegrationTest {
                     InteractionProvider.Retention.ONCE));
             assertEquals("authenticated",
                     AuthenticationWait.ready(() -> ok("ssh_auth_status", request)).get("status"));
+            assertEquals(0, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
             denied("bridge", BOB, "ssh_auth_complete", request);
             var completed = ok("ssh_auth_complete", request);
             assertNotNull(completed.get("sshHandle"), completed::toString);
+            assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            var opened = audits.stream().filter(event -> "ssh_connect".equals(event.event())).findFirst()
+                    .orElseThrow();
+            assertEquals("Success", opened.status());
+            assertEquals("Bridge", opened.transport());
+            assertEquals("127.0.0.1", opened.sourceIp());
+            assertEquals("mcp@127.0.0.1:" + sshPort, opened.target());
+            assertEquals("", opened.context());
+            assertEquals("authenticated", ok("ssh_auth_status", request).get("status"));
+            assertNotNull(ok("ssh_auth_complete", request).get("sshHandle"));
+            assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
             Map<String,Object> handle = Map.of("sshHandle", completed.get("sshHandle"));
             denied("bridge", BOB, "ssh_status", handle);
             denied("direct", ALICE, "ssh_status", handle);
             assertEquals(true, ok("ssh_status", handle).get("authenticated"));
             ok("ssh_close", handle);
+            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while ((lifecycle.get() < 2
+                    || audits.stream().noneMatch(event -> "ssh_disconnected".equals(event.event())))
+                    && System.nanoTime() < deadline) Thread.sleep(20);
+            assertEquals(2, lifecycle.get());
+            assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            assertEquals(1, audits.stream().filter(event -> "ssh_disconnected".equals(event.event())).count());
+            var disconnected = audits.stream().filter(event -> "ssh_disconnected".equals(event.event()))
+                    .findFirst().orElseThrow();
+            assertEquals(opened.source(), disconnected.source());
+            assertEquals(opened.sourceIp(), disconnected.sourceIp());
+            assertEquals(opened.transport(), disconnected.transport());
+            assertEquals(opened.target(), disconnected.target());
+            assertEquals(0, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
+            assertTrue(audits.stream().filter(event -> "ssh_connect".equals(event.event()))
+                    .allMatch(event -> "Success".equals(event.status()) || "Failed".equals(event.status())));
+        } finally {
+            if (before == null) System.clearProperty("maverick.auth.known-hosts");
+            else System.setProperty("maverick.auth.known-hosts", before);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void auditsExplicitHostKeyRejectAndTrustAtTheValidatedBrokerAnswer() throws Exception {
+        int sshPort;
+        try (var probe = new ServerSocket(0)) {
+            sshPort = probe.getLocalPort();
+        }
+        var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var known = directory.resolve("decision-known-hosts");
+        String before = System.setProperty("maverick.auth.known-hosts", known.toString());
+        var audits = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
+        try (var server = new SshServer("127.0.0.1", sshPort);
+                var runtime = new McpRuntime(new SshTeamsService(SshTeamsDeviceStore.forPath(
+                        directory.resolve("decision-teams"))),
+                        new DumbToolGate(), McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", "direct")) {
+            server.addHostKey(key);
+            server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
+            server.start();
+            runtime.setPersistentStateDirectory(directory);
+            runtime.setBridgeBearerTokenValidator("bridge"::equals);
+            runtime.setSshAudit(audits::add);
+            runtime.enableLocalAuthentication(Duration.ofSeconds(45), new InteractionProvider() {
+                public String name() { return "decision-fixture"; }
+                public AutoCloseable start(Requests requests) {
+                    approvals = requests;
+                    return () -> {};
+                }
+            });
+            runtime.start();
+            port = runtime.httpPort();
+
+            var rejected = ok("ssh_connect",
+                    Map.of("host", "127.0.0.1", "username", "mcp", "port", sshPort));
+            String rejectedId = rejected.get("requestId").toString();
+            Map<String,Object> rejectedRequest = Map.of("requestId", rejectedId);
+            assertEquals("host-key-new",
+                    AuthenticationWait.ready(() -> ok("ssh_auth_status", rejectedRequest))
+                            .get("authenticationMethod"));
+            var rejection = approvals.find(rejectedId).orElseThrow();
+            assertFalse(approvals.respond(rejectedId, rejection.challengeId(),
+                    Map.of("field-0", "invalid"), InteractionProvider.Retention.ONCE));
+            assertEquals(0, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
+            assertTrue(approvals.respond(rejectedId, rejection.challengeId(),
+                    Map.of("field-0", "reject"), InteractionProvider.Retention.ONCE));
+            assertEquals("failed", AuthenticationWait.ready(() -> ok("ssh_auth_status", rejectedRequest))
+                    .get("status"));
+            awaitAudits(audits, "ssh_connect", 1);
+            assertEquals(1, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
+            var hostRejected = audits.stream().filter(event -> "ssh_host_key".equals(event.event()))
+                    .findFirst().orElseThrow();
+            assertEquals("Failed", hostRejected.status());
+            assertEquals("", hostRejected.context());
+            assertEquals("Bridge", hostRejected.transport());
+            assertEquals("mcp@127.0.0.1:" + sshPort, hostRejected.target());
+            for (int poll = 0; poll < 3; poll++) ok("ssh_auth_status", rejectedRequest);
+            assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+
+            var trusted = ok("ssh_connect",
+                    Map.of("host", "127.0.0.1", "username", "mcp", "port", sshPort));
+            String trustedId = trusted.get("requestId").toString();
+            Map<String,Object> trustedRequest = Map.of("requestId", trustedId);
+            assertEquals("host-key-new",
+                    AuthenticationWait.ready(() -> ok("ssh_auth_status", trustedRequest))
+                            .get("authenticationMethod"));
+            var trust = approvals.find(trustedId).orElseThrow();
+            assertTrue(approvals.respond(trustedId, trust.challengeId(),
+                    Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
+            assertEquals("password",
+                    AuthenticationWait.ready(() -> ok("ssh_auth_status", trustedRequest))
+                            .get("authenticationMethod"));
+            var password = approvals.find(trustedId).orElseThrow();
+            assertTrue(approvals.respond(trustedId, password.challengeId(),
+                    Map.of("field-0", "test-password"), InteractionProvider.Retention.ONCE));
+            assertEquals("authenticated",
+                    AuthenticationWait.ready(() -> ok("ssh_auth_status", trustedRequest)).get("status"));
+            assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            var completed = ok("ssh_auth_complete", trustedRequest);
+            assertNotNull(completed.get("sshHandle"));
+            ok("ssh_close", Map.of("sshHandle", completed.get("sshHandle")));
+
+            var hostEvents = audits.stream().filter(event -> "ssh_host_key".equals(event.event())).toList();
+            assertEquals(2, hostEvents.size(), hostEvents::toString);
+            assertEquals("Failed", hostEvents.get(0).status());
+            assertEquals("Success", hostEvents.get(1).status());
+            assertTrue(hostEvents.stream().allMatch(event -> event.context().isEmpty()));
+            assertEquals(2, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            assertEquals("Failed", audits.stream().filter(event -> "ssh_connect".equals(event.event()))
+                    .findFirst().orElseThrow().status());
+            assertEquals("Success", audits.stream().filter(event -> "ssh_connect".equals(event.event()))
+                    .reduce((first, second) -> second).orElseThrow().status());
         } finally {
             if (before == null) System.clearProperty("maverick.auth.known-hosts");
             else System.setProperty("maverick.auth.known-hosts", before);
@@ -106,6 +249,15 @@ class BridgeCallerIntegrationTest {
         try (var client = McpClient.sync(transport).build()) {
             client.initialize();
             return client.callTool(new McpSchema.CallToolRequest(tool, args));
+        }
+    }
+
+    private static void awaitAudits(java.util.List<SshToolAudit> audits, String event, long count)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (audits.stream().filter(audit -> event.equals(audit.event())).count() < count
+                && System.nanoTime() < deadline) {
+            Thread.sleep(20);
         }
     }
 }

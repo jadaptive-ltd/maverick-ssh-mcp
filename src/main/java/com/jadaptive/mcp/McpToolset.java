@@ -84,6 +84,12 @@ final class McpToolset {
         McpSchema.CallToolResult execute(Map<String, Object> args);
     }
 
+    @FunctionalInterface
+    private interface SshConnectExecutor {
+        McpSchema.CallToolResult execute(Map<String, Object> args,
+                SshAuthenticationBroker.ConnectionAudit audit);
+    }
+
     private McpToolset() {
     }
 
@@ -144,8 +150,9 @@ final class McpToolset {
                 """
                 {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"SSH destination hostname or IP address permitted by the node.","type":"string"},"port":{"type":"integer","default":22},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"type":"integer","default":30000},"idleConnectionTimeoutSeconds":{"type":"integer","minimum":0},"confirm":{"type":"boolean","default":false}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
-                        args -> sshConnect(args, registry, sshTeamService, sshConnectionGate, authentication, ownerOf(exchange), toolGate)));
+                (exchange, request) -> runGatedSshConnect(toolGate, registry, exchange, audit, request,
+                        (args, connectionAudit) -> sshConnect(args, registry, sshTeamService, sshConnectionGate,
+                                authentication, ownerOf(exchange), toolGate, connectionAudit)));
         for (String operation : List.of("status", "complete", "cancel")) {
             spec.toolCall(tool("ssh_auth_" + operation,
                     switch (operation) {
@@ -486,7 +493,8 @@ final class McpToolset {
     }
     
     private static McpSchema.CallToolResult sshConnect(Map<String, Object> args, HandleRegistry registry,
-            SshTeamsService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner, ToolGate toolGate) {
+            SshTeamsService teams, SshConnectionGate gate, SshAuthenticationBroker broker, String owner,
+            ToolGate toolGate, SshAuthenticationBroker.ConnectionAudit audit) {
         try {
             String host = stringArg(args, "host", true);
             int port = intArg(args, "port", 22);
@@ -519,9 +527,10 @@ final class McpToolset {
                 }
                 return ok(sshConnectPayload(registry, admit(gate, target, connection), false, false, false));
             }
-            var request = broker.start(owner, destination, destinationPort, username, interaction ->
+            var request = broker.start(owner, destination, destinationPort, username, audit, interaction ->
                     admit(gate, target, MaverickSshAuthentication.connect(builder, destination, destinationPort,
                             target, teams, interaction, idleTimeout)));
+            if (audit instanceof ConnectionAuditAttempt attempt) attempt.deferred();
             request.initial();
             return ok(request.complete(registry));
         } catch (ToolPermissionDenied denied) {
@@ -1938,12 +1947,130 @@ final class McpToolset {
         }
     }
 
+    private static McpSchema.CallToolResult runGatedSshConnect(ToolGate toolGate, HandleRegistry registry,
+            io.modelcontextprotocol.server.McpSyncServerExchange exchange,
+            java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request,
+            SshConnectExecutor executor) {
+        if (audit == null) {
+            return runGated(toolGate, registry, ownerOf(exchange), request, args -> executor.execute(args, null));
+        }
+        Map<String, Object> args = toolArgs(request);
+        String source = "";
+        String sourceIp = "";
+        String transport = "Direct";
+        String target = auditTarget(args.get("username"), args.get("host"), args.getOrDefault("port", 22));
+        var transportContext = exchange.transportContext();
+        Object ip = transportContext == null ? null : transportContext.get(McpRuntime.AUDIT_SOURCE_IP);
+        boolean bridge = transportContext != null
+                && Boolean.TRUE.equals(transportContext.get(McpRuntime.AUDIT_BRIDGE));
+        var client = exchange.getClientInfo();
+        source = client == null ? "" : client.name();
+        sourceIp = ip == null ? "" : ip.toString();
+        transport = bridge ? "Bridge" : "Direct";
+        var attempt = new ConnectionAuditAttempt(audit, source, sourceIp, transport, target);
+        McpSchema.CallToolResult result;
+        try {
+            result = runGated(toolGate, registry, ownerOf(exchange), request,
+                    checked -> executor.execute(checked, attempt));
+        } catch (RuntimeException | Error failure) {
+            attempt.failed();
+            throw failure;
+        }
+        if (!attempt.finalized() && !attempt.isDeferred()) {
+            Map<?, ?> values = result != null && result.structuredContent() instanceof Map<?, ?> map
+                    ? map : Map.of();
+            if (Boolean.TRUE.equals(result == null ? null : result.isError())
+                    || !isPendingConnectionGate(values)) {
+                SshClient connection = null;
+                if (values.get("sshHandle") instanceof String handle) {
+                    connection = registry.ssh(handle).orElse(null);
+                }
+                if (connection == null) attempt.failed();
+                else attempt.succeeded(connection);
+            }
+        }
+        return result;
+    }
+
+    private static boolean isPendingConnectionGate(Map<?, ?> values) {
+        if (Boolean.FALSE.equals(values.get("approved"))) return true;
+        return Set.of("authentication_required", "awaiting_user", "awaiting_approval", "pending",
+                "additional_interaction_required", "processing", "starting", "running")
+                .contains(String.valueOf(values.get("status")));
+    }
+
+    private static final class ConnectionAuditAttempt implements SshAuthenticationBroker.ConnectionAudit {
+        private final java.util.function.Consumer<SshToolAudit> audit;
+        private final String source;
+        private final String sourceIp;
+        private final String transport;
+        private final String target;
+        private final java.util.concurrent.atomic.AtomicBoolean finalized =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private volatile boolean deferred;
+
+        private ConnectionAuditAttempt(java.util.function.Consumer<SshToolAudit> audit, String source,
+                String sourceIp, String transport, String target) {
+            this.audit = audit;
+            this.source = source;
+            this.sourceIp = sourceIp;
+            this.transport = transport;
+            this.target = target;
+        }
+
+        private void deferred() {
+            deferred = true;
+        }
+
+        private boolean isDeferred() {
+            return deferred;
+        }
+
+        private boolean finalized() {
+            return finalized.get();
+        }
+
+        @Override
+        public void hostKeyDecision(boolean accepted) {
+            emit("ssh_host_key", accepted ? "Success" : "Failed", null);
+        }
+
+        @Override
+        public void succeeded(SshClient client) {
+            if (finalized.compareAndSet(false, true)) {
+                SshToolAudit event = emit("ssh_connect", "Success", null);
+                try {
+                    observeDisconnect(client, event, audit);
+                } catch (RuntimeException ignored) {
+                    // Lifecycle observation is independent from connection success.
+                }
+            }
+        }
+
+        @Override
+        public void failed() {
+            if (finalized.compareAndSet(false, true)) emit("ssh_connect", "Failed", null);
+        }
+
+        private SshToolAudit emit(String eventName, String status, Integer exitCode) {
+            var event = new SshToolAudit(java.time.Instant.now(), source, sourceIp, transport,
+                    eventName, "", target, status, exitCode);
+            try {
+                audit.accept(event);
+            } catch (RuntimeException ignored) {
+                // Audit reporting must not change the connection result.
+            }
+            return event;
+        }
+    }
+
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
             io.modelcontextprotocol.server.McpSyncServerExchange exchange,
             java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request, ToolExecutor executor) {
         String owner = ownerOf(exchange);
         String name = request.name();
-        if (audit == null || !(name.startsWith("ssh_") || name.startsWith("shell_")
+        if (audit == null || name.equals("ssh_connect")
+                || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {
             return runGated(toolGate, registry, owner, request, executor);
         }
@@ -1952,16 +2079,17 @@ final class McpToolset {
         if (violation.isPresent()) {
             return error(violation.get());
         }
-        boolean owned = registry.handlesBelongTo(args, owner);
+        boolean owned = false;
         ExecutionContext target = null;
         String context = "";
-        if (owned) {
-            try {
+        try {
+            owned = registry.handlesBelongTo(args, owner);
+            if (owned) {
                 target = registry.executionContext(args).orElse(null);
                 context = auditContext(name, args, registry);
-            } catch (RuntimeException ignored) {
-                // Context is optional for audit reporting.
             }
+        } catch (RuntimeException ignored) {
+            // Context is optional for audit reporting.
         }
         McpSchema.CallToolResult result = null;
         try {
@@ -1981,17 +2109,6 @@ final class McpToolset {
                             default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
                         };
                 String destination = target == null ? "" : auditTarget(target.identity(), target.targetHost(), target.targetPort());
-                SshClient connection = null;
-                if ((name.equals("ssh_connect") || name.equals("ssh_auth_complete"))
-                        && values.get("sshHandle") instanceof String handle) {
-                    connection = registry.ssh(handle).orElse(null);
-                }
-                if (connection != null) {
-                    destination = auditTarget(connection.getConnection().getUsername(), connection.getHost(), connection.getPort());
-                } else if (name.equals("ssh_connect")) {
-                    destination = auditTarget(args.get("username"), args.get("host"), args.getOrDefault("port", 22));
-                    if ("Success".equals(status)) status = "Awaiting approval";
-                }
                 var transport = exchange.transportContext();
                 boolean bridge = Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
                 Object ip = transport.get(McpRuntime.AUDIT_SOURCE_IP);
@@ -2000,7 +2117,6 @@ final class McpToolset {
                         ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
                         name, context, destination, status, exit);
                 audit.accept(event);
-                if (connection != null) observeDisconnect(connection, event, audit);
             } catch (RuntimeException ignored) {
                 // An audit failure must not change the tool result.
             }

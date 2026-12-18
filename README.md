@@ -162,6 +162,19 @@ Clients can present the approval link immediately and poll `ssh_auth_status` at 
 
 ![Local SSH authentication prompt showing the destination, host-key fingerprint and retention choice](docs/images/browser-password.png)
 
+### Connection audit events
+
+Embedded runtimes that install `SshToolAudit` observers receive one terminal
+`ssh_connect` event per attempt: `Success` only after the SSH handle is
+registered, otherwise `Failed` when the attempt is rejected, cancelled, expires,
+or fails authentication. Pending authentication and status polling do not emit
+connection events. Explicit host-key answers emit `ssh_host_key` with `Success`
+for `trust`/`replace` and `Failed` for `reject`; already-trusted keys, timeouts,
+and disconnects are not host-key decisions. Connection events retain the
+original requested target plus the initiating client and transport metadata, not
+the authentication exchange or secret values. Successful connections continue
+to produce the existing connected/disconnected transport metrics once each.
+
 ## Capabilities
 
 The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Actual availability depends on transport, policy, managed-access scope, and whether the runtime is embedded. Clients should discover the effective set with MCP `tools/list`; the source no longer assumes a fixed tool count.

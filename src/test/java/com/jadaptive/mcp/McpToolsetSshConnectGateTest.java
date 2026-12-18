@@ -1,9 +1,12 @@
 package com.jadaptive.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.util.Map;
 import java.util.Optional;
 
@@ -12,6 +15,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.sshteam.lib.hsm.SshTeamsDeviceStore;
 import com.sshteam.lib.hsm.SshTeamsService;
+import com.sshtools.common.publickey.SshKeyPairGenerator;
+import com.sshtools.common.publickey.SshKeyUtils;
+import com.sshtools.server.InMemoryPasswordAuthenticator;
+import com.sshtools.server.SshServer;
 
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -28,6 +35,7 @@ class McpToolsetSshConnectGateTest {
         ToolGate gate = (tool, parameters) -> tool == StandardGatedTool.SSH_CONNECT
                 ? Optional.of("Confirmation required by connection policy.")
                 : Optional.empty();
+        var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
 
         try (McpRuntime runtime = new McpRuntime(
                 new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
@@ -37,6 +45,7 @@ class McpToolsetSshConnectGateTest {
                 0,
                 "/mcp",
                 null)) {
+            runtime.setSshAudit(events::add);
             runtime.start();
             HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport
                     .builder("http://127.0.0.1:" + runtime.httpPort())
@@ -54,9 +63,11 @@ class McpToolsetSshConnectGateTest {
                 assertTrue(Boolean.TRUE.equals(result.isError()));
                 assertFalse(result.toString().contains("super-secret"));
                 assertFalse(result.toString().contains("also-secret"));
+                assertTrue(events.isEmpty(), events::toString);
                 result = client.callTool(new McpSchema.CallToolRequest("ssh_connect", Map.of(
                         "host", "server.example.test", "username", "deploy")));
                 assertFalse(Boolean.TRUE.equals(result.isError()));
+                assertTrue(events.isEmpty(), events::toString);
                 @SuppressWarnings("unchecked")
                 Map<String, Object> payload = (Map<String, Object>) result.structuredContent();
                 @SuppressWarnings("unchecked")
@@ -85,6 +96,7 @@ class McpToolsetSshConnectGateTest {
     @Test
     void rejectsUnknownSshConnectionAndHidesUnmanagedTools() throws Exception {
         var attempted = new java.util.concurrent.atomic.AtomicBoolean();
+        var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
         try (var runtime = new McpRuntime(new SshTeamsService(SshTeamsDeviceStore.forPath(tempDir)),
                 null, McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", null)) {
             runtime.setSshConnectionGate(new SshConnectionGate() {
@@ -99,6 +111,7 @@ class McpToolsetSshConnectGateTest {
                     return false;
                 }
             });
+            runtime.setSshAudit(events::add);
             runtime.start();
             var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + runtime.httpPort())
                     .endpoint("/mcp").build();
@@ -111,7 +124,84 @@ class McpToolsetSshConnectGateTest {
                 assertFalse(client.listTools().tools().stream().map(McpSchema.Tool::name)
                         .anyMatch(name -> name.startsWith("socket_") || name.startsWith("tunnel_")
                                 || name.startsWith("scp_")));
+                assertEquals(1, events.size(), events::toString);
+                assertEquals("ssh_connect", events.getFirst().event());
+                assertEquals("Failed", events.getFirst().status());
+                assertEquals("coder@unknown:22", events.getFirst().target());
             }
+        }
+    }
+
+    @Test
+    void immediateConnectionAuditsOnlyAfterHandleRegistrationAndObservesDisconnect() throws Exception {
+        int sshPort;
+        try (var probe = new ServerSocket(0)) {
+            sshPort = probe.getLocalPort();
+        }
+        var key = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var known = tempDir.resolve("direct-known-hosts");
+        Files.writeString(known, "[127.0.0.1]:" + sshPort + " "
+                + SshKeyUtils.getOpenSSHFormattedKey(key.getPublicKey()) + System.lineSeparator());
+        String originalKnownHosts = System.setProperty("maverick.auth.known-hosts", known.toString());
+        var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
+        var lifecycle = new java.util.concurrent.atomic.AtomicInteger();
+        try (var server = new SshServer("127.0.0.1", sshPort);
+                var runtime = new McpRuntime(new SshTeamsService(
+                        SshTeamsDeviceStore.forPath(tempDir.resolve("direct-teams"))),
+                        new DumbToolGate(), McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", null)) {
+            server.addHostKey(key);
+            server.addAuthenticator(new InMemoryPasswordAuthenticator()
+                    .addUser("coder", "test-password".toCharArray()));
+            server.start();
+            runtime.setSshConnectionGate((host, port, username) ->
+                    new SshConnectionGate.Target("127.0.0.1", sshPort, "test-password", null, null));
+            runtime.setSshAudit(new SshToolAudit.Listener() {
+                @Override
+                public void accept(SshToolAudit event) {
+                    events.add(event);
+                }
+
+                @Override
+                public void connected(SshToolAudit.Connection connection) {
+                    lifecycle.incrementAndGet();
+                }
+
+                @Override
+                public void disconnected(SshToolAudit.Connection connection) {
+                    lifecycle.incrementAndGet();
+                }
+            });
+            runtime.start();
+            var transport = HttpClientStreamableHttpTransport
+                    .builder("http://127.0.0.1:" + runtime.httpPort()).endpoint("/mcp").build();
+            try (var client = McpClient.sync(transport).build()) {
+                client.initialize();
+                var connected = client.callTool(new McpSchema.CallToolRequest("ssh_connect",
+                        Map.of("host", "fixture", "username", "coder")));
+                assertFalse(Boolean.TRUE.equals(connected.isError()), connected::toString);
+                @SuppressWarnings("unchecked")
+                var payload = (Map<String, Object>) connected.structuredContent();
+                assertEquals(1, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+                var opened = events.stream().filter(event -> "ssh_connect".equals(event.event()))
+                        .findFirst().orElseThrow();
+                assertEquals("Success", opened.status());
+                assertEquals("coder@fixture:22", opened.target());
+                assertEquals("Direct", opened.transport());
+
+                var closed = client.callTool(new McpSchema.CallToolRequest("ssh_close",
+                        Map.of("sshHandle", payload.get("sshHandle"))));
+                assertFalse(Boolean.TRUE.equals(closed.isError()), closed::toString);
+            }
+            long deadline = System.nanoTime() + java.time.Duration.ofSeconds(5).toNanos();
+            while ((lifecycle.get() < 2
+                    || events.stream().noneMatch(event -> "ssh_disconnected".equals(event.event())))
+                    && System.nanoTime() < deadline) Thread.sleep(20);
+            assertEquals(2, lifecycle.get());
+            assertEquals(1, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
+            assertEquals(1, events.stream().filter(event -> "ssh_disconnected".equals(event.event())).count());
+        } finally {
+            if (originalKnownHosts == null) System.clearProperty("maverick.auth.known-hosts");
+            else System.setProperty("maverick.auth.known-hosts", originalKnownHosts);
         }
     }
 

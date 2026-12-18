@@ -2,7 +2,11 @@ package com.jadaptive.mcp;
 
 import java.time.Instant;
 
-/** An SSH operation observed at the MCP boundary. Output and authentication data are excluded. */
+/**
+ * An SSH operation observed at the MCP boundary. Output and authentication data are excluded.
+ * Connection attempts have one terminal {@code ssh_connect} event, emitted only after handle
+ * registration succeeds or when the attempt becomes terminally unsuccessful.
+ */
 public record SshToolAudit(
         Instant time, String source, String sourceIp, String transport,
         String event, String context, String target, String status, Integer exitCode) {
