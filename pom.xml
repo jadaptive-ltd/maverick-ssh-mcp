@@ -951,7 +951,7 @@
                                         <namespace>${athene.namespace}</namespace>
                                         <package>${athene.files.package}</package>
                                         <version>${product.version}-${build.number}</version>
-                                        <extension>pkg</extension>
+                                        <!-- Athene infers pkg from the filename and XAR header. Keep this upload within Tomcat’s 10-part limit. -->
                                         <key>apple-codesign/${athene.macos.sign.key}</key>
                                         <passphrase>${athene.macos.sign.passphrase}</passphrase>
                                     </options>
