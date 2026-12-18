@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
 FROM debian:bookworm-slim
+LABEL io.modelcontextprotocol.server.name="io.github.jadaptive-ltd/maverick-ssh-mcp"
 ARG TARGETARCH
 
 ENV MCP_HOST=0.0.0.0
