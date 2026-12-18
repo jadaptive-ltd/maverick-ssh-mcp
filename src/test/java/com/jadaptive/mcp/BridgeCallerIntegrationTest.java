@@ -51,6 +51,9 @@ class BridgeCallerIntegrationTest {
                         new DumbToolGate(), McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", "direct")) {
             server.addHostKey(key);
             server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
+            var home = Files.createDirectory(directory.resolve("sftp"));
+            server.setFileFactory(connection -> com.sshtools.common.files.direct.NioFileFactory.NioFileFactoryBuilder
+                    .create().withHome(home.toFile()).build());
             server.start();
             runtime.setPersistentStateDirectory(directory);
             runtime.setBridgeBearerTokenValidator("bridge"::equals);
@@ -127,7 +130,7 @@ class BridgeCallerIntegrationTest {
             assertTrue(foreignAttempts.stream().allMatch(event -> "Unknown".equals(event.target())
                     && event.context().isEmpty()), foreignAttempts::toString);
             assertEquals(true, ok("ssh_status", handle).get("authenticated"));
-            ok("ssh_close", handle);
+            checkFileAudits(handle, audits);
             long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
             while ((lifecycle.get() < 2
                     || audits.stream().noneMatch(event -> "ssh_disconnected".equals(event.event())))
@@ -293,6 +296,26 @@ class BridgeCallerIntegrationTest {
     private void denied(String token, String caller, String tool, Map<String,Object> args) {
         var result = call(token, caller, tool, args);
         assertEquals(true, result.isError(), result::toString);
+    }
+
+    private void checkFileAudits(Map<String,Object> ssh, List<SshToolAudit> audits) {
+        Object session = ok("sftp_open", Map.of("sshHandle", ssh.get("sshHandle"), "remotePath", ".")).get("sftpHandle");
+        Object first = ok("sftp_file_open", Map.of("sftpHandle", session, "path", "sample",
+                "write", true, "create", true, "truncate", true)).get("sftpFileHandle");
+        ok("sftp_file_write", Map.of("sftpFileHandle", first, "offset", 0, "data", "é", "base64", false));
+        ok("sftp_file_write", Map.of("sftpFileHandle", first, "offset", 2, "data", "AQID"));
+        Object second = ok("sftp_file_open", Map.of("sftpHandle", session, "path", "sample")).get("sftpFileHandle");
+        ok("sftp_file_read", Map.of("sftpFileHandle", second, "offset", 0, "length", 32, "base64", true));
+        ok("sftp_file_read", Map.of("sftpFileHandle", second, "offset", 5, "length", 32));
+        ok("sftp_file_close", Map.of("sftpFileHandle", first));
+        ok("ssh_close", ssh); // Cascade through the SFTP session to the remaining file.
+        assertEquals(List.of(
+                "sftp_file_open sample read=true write=true create=true truncate=true append=false",
+                "sftp_file_open sample read=true write=false create=false truncate=false append=false",
+                "sftp_file_close sample writtenBytes=5 readBytes=0",
+                "sftp_file_close sample writtenBytes=0 readBytes=5"),
+                audits.stream().filter(e -> e.event().startsWith("sftp_file_"))
+                        .map(e -> e.event() + " " + e.context()).toList());
     }
 
     private Map<?,?> ok(String tool, Map<String,Object> args) {

@@ -1721,13 +1721,13 @@ final class McpToolset {
         int length = intArg(args, "length", 8192);
         boolean base64 = boolArg(args, "base64", false);
 
-        Optional<SftpHandle> handle = registry.sftpFile(fileHandleId);
+        var handle = registry.sftpFile(fileHandleId);
         if (handle.isEmpty()) {
             return error("Use an sftpFileHandle returned by sftp_file_open");
         }
         try {
             byte[] buffer = new byte[length];
-            int read = handle.get().read(offset, buffer, 0, length);
+            int read = handle.get().read(offset, buffer);
 
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("sftpFileHandle", fileHandleId);
@@ -1762,13 +1762,13 @@ final class McpToolset {
         String data = stringArg(args, "data", true);
         boolean base64 = boolArg(args, "base64", true);
 
-        Optional<SftpHandle> handle = registry.sftpFile(fileHandleId);
+        var handle = registry.sftpFile(fileHandleId);
         if (handle.isEmpty()) {
             return error("Use an sftpFileHandle returned by sftp_file_open");
         }
         try {
             byte[] bytes = base64 ? Base64.getDecoder().decode(data) : data.getBytes(StandardCharsets.UTF_8);
-            handle.get().write(offset, bytes, 0, bytes.length);
+            handle.get().write(offset, bytes);
             return ok(Map.of(
                     "sftpFileHandle", fileHandleId,
                     "offset", offset,
@@ -2098,31 +2098,50 @@ final class McpToolset {
             result = runGated(toolGate, registry, owner, request, executor);
             return result;
         } finally {
-            try {
-                var values = result != null && result.structuredContent() instanceof Map<?, ?> map
-                        ? map : Map.of();
-                Integer exit = values.get("exitCode") instanceof Number code ? code.intValue() : null;
-                String operationStatus = String.valueOf(values.get("status"));
-                String status = result == null || Boolean.TRUE.equals(result.isError())
-                        || exit != null && exit != 0
-                        || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
-                        ? "Failed" : switch (operationStatus) {
-                            case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
-                            case "processing", "starting", "running" -> "Started";
-                            default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
-                        };
-                var transport = exchange.transportContext();
-                boolean bridge = transport != null
-                        && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
-                Object ip = transport == null ? null : transport.get(McpRuntime.AUDIT_SOURCE_IP);
-                var client = exchange.getClientInfo();
-                var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
-                        ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                        name, context, destination.orElse("Unknown"), status, exit);
-                audit.accept(event);
-            } catch (RuntimeException ignored) {
-                // An audit failure must not change the tool result.
+            // Successful file transfers are accounted for by the handle. Keep denied/failed attempts.
+            boolean summarized = result != null && !Boolean.TRUE.equals(result.isError())
+                    && result.structuredContent() instanceof Map<?, ?> payload && switch (name) {
+                        case "sftp_file_read" -> payload.containsKey("bytesRead");
+                        case "sftp_file_write" -> payload.containsKey("bytesWritten");
+                        case "sftp_file_close" -> Boolean.TRUE.equals(payload.get("closed"));
+                        default -> false;
+                    };
+            if (!summarized) {
+                reportToolAudit(exchange, audit, registry, name, context, destination, result);
             }
+        }
+    }
+
+    private static void reportToolAudit(io.modelcontextprotocol.server.McpSyncServerExchange exchange,
+            java.util.function.Consumer<SshToolAudit> audit, HandleRegistry registry, String name,
+            String context, Optional<String> destination, McpSchema.CallToolResult result) {
+        try {
+            var values = result != null && result.structuredContent() instanceof Map<?, ?> map
+                    ? map : Map.of();
+            Integer exit = values.get("exitCode") instanceof Number code ? code.intValue() : null;
+            String operationStatus = String.valueOf(values.get("status"));
+            String status = result == null || Boolean.TRUE.equals(result.isError())
+                    || exit != null && exit != 0
+                    || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
+                    ? "Failed" : switch (operationStatus) {
+                        case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
+                        case "processing", "starting", "running" -> "Started";
+                        default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
+                    };
+            var transport = exchange.transportContext();
+            boolean bridge = transport != null
+                    && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
+            Object ip = transport == null ? null : transport.get(McpRuntime.AUDIT_SOURCE_IP);
+            var client = exchange.getClientInfo();
+            var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
+                    ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
+                    name, context, destination.orElse("Unknown"), status, exit);
+            if (name.equals("sftp_file_open") && values.get("sftpFileHandle") instanceof String id) {
+                registry.sftpFile(id).ifPresent(file -> file.auditClose(event, audit));
+            }
+            audit.accept(event);
+        } catch (RuntimeException ignored) {
+            // An audit failure must not change the tool result.
         }
     }
 
@@ -2168,6 +2187,14 @@ final class McpToolset {
             Object command = args.get(name.equals("ssh_exec") ? "command" : "cmd");
             return command instanceof String value ? value : "";
         }
+        if (name.equals("sftp_file_open")) {
+            return stringArg(args, "path", true) + " read=" + boolArg(args, "read", true)
+                    + " write=" + boolArg(args, "write", false)
+                    + " create=" + boolArg(args, "create", false)
+                    + " truncate=" + boolArg(args, "truncate", false)
+                    + " append=" + boolArg(args, "append", false);
+        }
+        if (name.equals("sftp_file_close")) return registry.sftpAuditPath(args);
         if (name.startsWith("sftp_") || name.startsWith("scp_")) {
             for (String key : List.of("path", "remotePath", "sourcePath")) {
                 if (args.get(key) instanceof String path) return path;

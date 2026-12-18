@@ -120,7 +120,7 @@ public final class HandleRegistry implements Closeable {
     private final ConcurrentMap<String, SessionChannelNG> shells = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ExpectShell> expectShells = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, SftpClient> sftpClients = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, SftpHandle> sftpFiles = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, AuditedSftpFile> sftpFiles = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ForwardingHandle> tunnels = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Socket> sockets = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ServerSocket> socketListeners = new ConcurrentHashMap<>();
@@ -245,20 +245,16 @@ public final class HandleRegistry implements Closeable {
         return id;
     }
 
-    private record SftpAuditContext(String sftpHandle, String path) {}
-    private final ConcurrentMap<String, SftpAuditContext> sftpAuditContexts = new ConcurrentHashMap<>();
-
     String registerSftpFile(SftpHandle handle, String sftpHandle, String path) {
-        String id = put(sftpFiles, handle, "sftpfile");
-        sftpAuditContexts.put(id, new SftpAuditContext(sftpHandle, path));
+        String id = put(sftpFiles, new AuditedSftpFile(handle, sftpHandle, path), "sftpfile");
         inheritAuditDestination(id, sftpHandle);
         return id;
     }
 
     String sftpAuditPath(Map<String, Object> args) {
         String id = handleArg(args, "sftpFileHandle");
-        var context = id == null ? null : sftpAuditContexts.get(id);
-        return context == null ? "" : context.path();
+        var context = id == null ? null : sftpFiles.get(id);
+        return context == null ? "" : context.path;
     }
 
     String registerTunnel(ForwardingHandle tunnel) {
@@ -296,8 +292,8 @@ public final class HandleRegistry implements Closeable {
         String sshHandle = handleArg(args, "sshHandle");
         String sftpHandle = handleArg(args, "sftpHandle");
         String sftpFileHandle = handleArg(args, "sftpFileHandle");
-        var fileContext = sftpFileHandle == null ? null : sftpAuditContexts.get(sftpFileHandle);
-        if (fileContext != null) sftpHandle = fileContext.sftpHandle();
+        var fileContext = sftpFileHandle == null ? null : sftpFiles.get(sftpFileHandle);
+        if (fileContext != null) sftpHandle = fileContext.sftpHandle;
         if (sftpHandle != null) sshHandle = sftpSshOwners.get(sftpHandle);
 
         String sessionId;
@@ -409,7 +405,7 @@ public final class HandleRegistry implements Closeable {
         return Optional.ofNullable(sftpClients.get(id));
     }
 
-    Optional<SftpHandle> sftpFile(String id) {
+    Optional<AuditedSftpFile> sftpFile(String id) {
         return Optional.ofNullable(sftpFiles.get(id));
     }
 
@@ -455,15 +451,14 @@ public final class HandleRegistry implements Closeable {
     }
 
     boolean closeSftp(String id) {
-        sftpAuditContexts.forEach((file, context) -> {
-            if (id.equals(context.sftpHandle())) closeSftpFile(file);
+        sftpFiles.forEach((file, context) -> {
+            if (id.equals(context.sftpHandle)) closeSftpFile(file);
         });
         sftpSshOwners.remove(id);
         return closeAndRemove(sftpClients, id);
     }
 
     boolean closeSftpFile(String id) {
-        sftpAuditContexts.remove(id);
         return closeAndRemove(sftpFiles, id);
     }
 
