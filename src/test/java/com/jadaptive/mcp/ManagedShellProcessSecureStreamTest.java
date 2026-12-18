@@ -116,12 +116,9 @@ class ManagedShellProcessSecureStreamTest {
         var specification = process.specification(Map.of());
         var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                 specification, process);
+        assertEquals("authentication_required", AuthenticationWait.ready(request).get("status"));
         assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of(secret)));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-        while ("processing".equals(request.publicStatus().get("status")) && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertEquals("delivered", request.publicStatus().get("status"));
+        assertEquals("delivered", AuthenticationWait.ready(request).get("status"));
     }
 
     private static String awaitOutput(ManagedShellProcess process) throws InterruptedException {
