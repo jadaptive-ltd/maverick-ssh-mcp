@@ -2,6 +2,8 @@
 
 FROM debian:bookworm-slim
 LABEL io.modelcontextprotocol.server.name="io.github.jadaptive-ltd/maverick-ssh-mcp"
+LABEL org.opencontainers.image.source="https://github.com/jadaptive-ltd/maverick-ssh-mcp"
+LABEL org.opencontainers.image.licenses="GPL-3.0-only"
 ARG TARGETARCH
 
 ENV MCP_HOST=0.0.0.0
