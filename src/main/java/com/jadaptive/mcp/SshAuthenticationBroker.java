@@ -47,6 +47,15 @@ final class SshAuthenticationBroker implements AutoCloseable {
         void failed();
     }
 
+    interface InputAudit {
+        static InputAudit empty() {
+            return delivered -> {};
+        }
+
+        default void requested() {}
+        void received(boolean delivered);
+    }
+
     private final ConcurrentMap<String, Request> requests = new ConcurrentHashMap<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
@@ -217,9 +226,15 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     synchronized Request startInput(String owner, String host, int port, String username, String fingerprint,
             ShellInput specification, ManagedShellProcess process) {
+        return startInput(owner, host, port, username, fingerprint, specification, process,
+                InputAudit.empty());
+    }
+
+    synchronized Request startInput(String owner, String host, int port, String username, String fingerprint,
+            ShellInput specification, ManagedShellProcess process, InputAudit inputAudit) {
         if (closed || provider == null || requests.size() >= 256 || !slots.tryAcquire())
             throw new IllegalStateException("Secure interaction unavailable");
-        var request = new Request(owner, host, port, username, null);
+        var request = new Request(owner, host, port, username, null, inputAudit);
         request.verifiedHost(fingerprint);
         request.input = specification.prompt();
         long ttl = Math.min(lifetime.toMillis(), specification.timeoutSeconds() * 1000L);
@@ -232,6 +247,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
         request.abort = process::cancelInput;
         requests.put(request.id, request);
+        try {
+            inputAudit.requested();
+        } catch (RuntimeException ignored) {
+            // Keep interaction creation independent from audit reporting.
+        }
         workers.submit(() -> {
             try {
                 String answer = request.request("shell-input", List.of(specification.label())).getFirst();
@@ -248,6 +268,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     }
                 }
                 if (expired) request.fail("expired");
+                else {
+                    try {
+                        request.inputAudit.received(true);
+                    } catch (RuntimeException ignored) {
+                        // Keep completed input delivery independent from audit reporting.
+                    }
+                }
             } catch (Exception failure) {
                 request.fail("failed");
             } finally {
@@ -324,6 +351,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private CredentialContext candidateContext;
         private boolean passwordRequested;
         private ConnectionAudit connectionAudit;
+        private final InputAudit inputAudit;
         private boolean hostKeyRejected;
         private final String trace = trace(id);
 
@@ -332,11 +360,17 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         Request(String owner, String host, int port, String username, ConnectionAudit connectionAudit) {
+            this(owner, host, port, username, connectionAudit, null);
+        }
+
+        Request(String owner, String host, int port, String username, ConnectionAudit connectionAudit,
+                InputAudit inputAudit) {
             this.owner = owner;
             this.host = host;
             this.port = port;
             this.username = username;
             this.connectionAudit = connectionAudit;
+            this.inputAudit = inputAudit;
         }
 
         @Override
@@ -685,6 +719,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             SshClient clientToClose;
             com.sshtools.common.ssh.SshConnection transportToClose;
             ConnectionAudit failedAudit;
+            InputAudit failedInputAudit = null;
             String reason;
             String failureTrace;
             synchronized (this) {
@@ -704,6 +739,9 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 client = null;
                 failedAudit = connectionAudit;
                 connectionAudit = null;
+                if (inputAudit != null && input != null) {
+                    failedInputAudit = inputAudit;
+                }
                 notifyAll();
             }
             System.getLogger(SshAuthenticationBroker.class.getName()).log(System.Logger.Level.WARNING,
@@ -719,6 +757,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     failedAudit.failed();
                 } catch (RuntimeException ignored) {
                     // Keep authentication cleanup independent from audit reporting.
+                }
+            }
+            if (failedInputAudit != null) {
+                try {
+                    failedInputAudit.received(false);
+                } catch (RuntimeException ignored) {
+                    // Keep interaction cleanup independent from audit reporting.
                 }
             }
         }

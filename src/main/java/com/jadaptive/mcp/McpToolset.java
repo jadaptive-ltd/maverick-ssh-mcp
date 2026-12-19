@@ -307,9 +307,8 @@ final class McpToolset {
                   "sensitive":{"description":"Marks the requested line as sensitive; only true is accepted and the effective default is true.","type":"boolean","enum":[true]},"eol":{"description":"Line ending appended after the collected input; defaults to LF.","type":"string","enum":["NONE","LF","CR","CRLF"],"default":"LF"},
                   "timeoutSeconds":{"description":"Seconds before the local input request expires; defaults to 300.","type":"integer","minimum":5,"maximum":300},"confirm":{"description":"Explicitly confirm requesting input when required by policy.","type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
-                        args -> requestInput(args, registry, authentication, ownerOf(exchange),
-                                exchange.getClientInfo() == null ? null : exchange.getClientInfo().name())));
+                (exchange, request) -> runGatedInput(toolGate, registry, exchange, audit, request,
+                        authentication));
 
         spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
                 """
@@ -1376,7 +1375,8 @@ final class McpToolset {
     }
 
     private static McpSchema.CallToolResult requestInput(Map<String,Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner, String source) {
+            SshAuthenticationBroker broker, String owner, String source,
+            SshAuthenticationBroker.InputAudit inputAudit) {
         var process = registry.process(stringArg(args, "processHandle", true));
         var context = registry.executionContext(args).orElse(null);
         if (process == null || broker == null || owner == null || context == null || context.identity() == null
@@ -1386,7 +1386,7 @@ final class McpToolset {
         try {
             var input = process.specification(args).requestedBy(source);
             var request = broker.startInput(owner, ssh.getHost(), ssh.getPort(), context.identity(),
-                    ssh.getConnection().getHostKey().getFingerprint(), input, process);
+                    ssh.getConnection().getHostKey().getFingerprint(), input, process, inputAudit);
             return ok(request.initial());
         } catch (Exception invalid) {
             return error("Secure input unavailable. Check the process, policy, display fields and links.");
@@ -2079,6 +2079,7 @@ final class McpToolset {
         String owner = ownerOf(exchange);
         String name = request.name();
         if (audit == null || name.equals("ssh_connect") || name.startsWith("ssh_auth_")
+                || Set.of("shell_status", "shell_process_read", "shell_process_write", "shell_process_status").contains(name)
                 || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {
             return runGated(toolGate, registry, owner, request, executor);
@@ -2120,15 +2121,9 @@ final class McpToolset {
             var values = result != null && result.structuredContent() instanceof Map<?, ?> map
                     ? map : Map.of();
             Integer exit = values.get("exitCode") instanceof Number code ? code.intValue() : null;
-            String operationStatus = String.valueOf(values.get("status"));
-            String status = result == null || Boolean.TRUE.equals(result.isError())
-                    || exit != null && exit != 0
-                    || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
-                    ? "Failed" : switch (operationStatus) {
-                        case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
-                        case "processing", "starting", "running" -> "Started";
-                        default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
-                    };
+            // The client will retry after confirmation. No command has run yet.
+            if (name.startsWith("shell_") && Boolean.FALSE.equals(values.get("approved"))) return;
+            String status = auditStatus(name, result, values, exit);
             var transport = exchange.transportContext();
             boolean bridge = transport != null
                     && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
@@ -2143,6 +2138,107 @@ final class McpToolset {
             audit.accept(event);
         } catch (RuntimeException ignored) {
             // An audit failure must not change the tool result.
+        }
+    }
+
+    private static McpSchema.CallToolResult runGatedInput(ToolGate toolGate, HandleRegistry registry,
+            io.modelcontextprotocol.server.McpSyncServerExchange exchange,
+            java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request,
+            SshAuthenticationBroker broker) {
+        if (audit == null) {
+            return runGated(toolGate, registry, ownerOf(exchange), request,
+                    args -> requestInput(args, registry, broker, ownerOf(exchange),
+                            exchange.getClientInfo() == null ? null : exchange.getClientInfo().name(),
+                            SshAuthenticationBroker.InputAudit.empty()));
+        }
+        String owner = ownerOf(exchange);
+        Optional<String> destination = Optional.empty();
+        Map<String, Object> args = toolArgs(request);
+        try {
+            destination = registry.auditTarget(args, owner);
+        } catch (RuntimeException ignored) {
+            // Context is optional for audit reporting.
+        }
+        var transport = exchange.transportContext();
+        Object ip = transport == null ? null : transport.get(McpRuntime.AUDIT_SOURCE_IP);
+        boolean bridge = transport != null && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
+        var client = exchange.getClientInfo();
+        var inputAudit = new ShellInputAudit(audit, client == null ? "" : client.name(),
+                ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
+                destination.orElse("Unknown"));
+        McpSchema.CallToolResult result = null;
+        try {
+            result = runGated(toolGate, registry, owner, request,
+                    checked -> requestInput(checked, registry, broker, owner,
+                            client == null ? null : client.name(), inputAudit));
+            return result;
+        } finally {
+            if (result == null || Boolean.TRUE.equals(result.isError())) inputAudit.requestFailed();
+        }
+    }
+
+    static String auditStatus(String name, McpSchema.CallToolResult result, Map<?, ?> values, Integer exit) {
+        String operationStatus = String.valueOf(values.get("status"));
+        boolean failed = result == null || Boolean.TRUE.equals(result.isError())
+                || exit != null && exit != 0
+                || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
+                || name.startsWith("shell_") && (Boolean.FALSE.equals(values.get("approved"))
+                        || "rejected".equals(operationStatus));
+        if (name.startsWith("shell_")) return failed ? "Failed" : "Success";
+        return failed ? "Failed" : switch (operationStatus) {
+            case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
+            case "processing", "starting", "running" -> "Started";
+            default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
+        };
+    }
+
+    static final class ShellInputAudit implements SshAuthenticationBroker.InputAudit {
+        private final java.util.function.Consumer<SshToolAudit> audit;
+        private final String source;
+        private final String sourceIp;
+        private final String transport;
+        private final String target;
+        private final java.util.concurrent.atomic.AtomicBoolean requested =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        private final java.util.concurrent.atomic.AtomicBoolean received =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        ShellInputAudit(java.util.function.Consumer<SshToolAudit> audit, String source, String sourceIp,
+                String transport, String target) {
+            this.audit = audit;
+            this.source = source;
+            this.sourceIp = sourceIp;
+            this.transport = transport;
+            this.target = target;
+        }
+
+        @Override
+        public void requested() {
+            emitRequested("Success");
+        }
+
+        void requestFailed() {
+            emitRequested("Failed");
+        }
+
+        private void emitRequested(String status) {
+            if (!requested.compareAndSet(false, true)) return;
+            emit("shell_input_requested", status);
+        }
+
+        @Override
+        public void received(boolean delivered) {
+            if (!received.compareAndSet(false, true)) return;
+            emit("shell_input_received", delivered ? "Success" : "Failed");
+        }
+
+        private void emit(String event, String status) {
+            try {
+                audit.accept(new SshToolAudit(java.time.Instant.now(), source, sourceIp, transport,
+                        event, "", target, status, null));
+            } catch (RuntimeException ignored) {
+                // Audit reporting must not change the interaction result.
+            }
         }
     }
 

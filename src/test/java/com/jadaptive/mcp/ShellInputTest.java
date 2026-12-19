@@ -172,6 +172,53 @@ class ShellInputTest {
         }
     }
 
+    @Test void auditsInputRequestAndTerminalOutcomeOnceWithoutPolling() throws Exception {
+        for (String outcome : List.of("delivered", "cancelled", "expired", "write-failed")) {
+            var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
+            var audit = new McpToolset.ShellInputAudit(events::add,
+                    "audit-client", "192.0.2.10", "Bridge", "user@example.test:22");
+            var channel = new Channel();
+            var process = new ManagedShellProcess("shell", "terminal", () -> {});
+            try (var broker = new SshAuthenticationBroker(
+                    outcome.equals("expired") ? Duration.ofMillis(500) : Duration.ofSeconds(2))) {
+                broker.setInteractionProvider(testProvider());
+                process.startDedicated(channel, COMMAND);
+                var request = broker.startInput("session", "host", 22, "user", "fingerprint",
+                        process.specification(Map.of()), process, audit);
+                assertEquals(List.of("shell_input_requested"), events.stream().map(SshToolAudit::event).toList());
+                assertEquals("Success", events.getFirst().status());
+
+                request.initial();
+                for (int poll = 0; poll < 3; poll++) request.publicStatus();
+                assertEquals(1, events.size());
+                var challenge = request.interactiveChallenge();
+                if (outcome.equals("cancelled")) {
+                    assertTrue(broker.providerRequests().cancel(request.id));
+                } else if (!outcome.equals("expired")) {
+                    assertTrue(request.answer(challenge.challengeId(),
+                            List.of(outcome.equals("write-failed") ? "x".repeat(513) : "fixture-token")));
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (events.size() < 2 && System.nanoTime() < deadline) Thread.sleep(10);
+                request.fail("expired");
+                assertEquals(2, events.size());
+                var received = events.get(1);
+                assertEquals("shell_input_received", received.event());
+                assertEquals(outcome.equals("delivered") ? "Success" : "Failed", received.status());
+                assertEquals(outcome.equals("delivered") ? "fixture-token\n"
+                                : "", channel.bytes.toString(StandardCharsets.UTF_8));
+                assertTrue(events.stream().allMatch(event -> event.source().equals("audit-client")
+                        && event.sourceIp().equals("192.0.2.10") && event.transport().equals("Bridge")
+                        && event.target().equals("user@example.test:22") && event.context().isEmpty()
+                        && event.exitCode() == null));
+                assertFalse(events.toString().contains("fixture-token"));
+                assertFalse(events.toString().contains(COMMAND));
+            } finally {
+                channel.close();
+            }
+        }
+    }
+
     @Test void mockInteractiveScriptRemainsReadableThroughRequestAndDelivery() throws Exception {
         var channel = new Channel();
         var process = new ManagedShellProcess("shell", "terminal", () -> {});

@@ -154,17 +154,39 @@ class McpRuntimeEmbeddingIntegrationTest {
                           "name":"ssh_close","arguments":{"sshHandle":"missing"}}}
                         """);
                 assertEquals(200, call.statusCode(), call.body());
+                for (String tool : java.util.List.of("shell_process_read",
+                        "shell_process_write", "shell_process_status", "shell_process_cancel",
+                        "shell_request_input")) {
+                    String arguments = tool.equals("shell_process_write")
+                            ? "\"processHandle\":\"missing\",\"data\":\"safe\""
+                            : "\"processHandle\":\"missing\"";
+                    var shellCall = postAuditMcp(runtime.httpPort(), token, session,
+                            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\""
+                                    + tool + "\",\"arguments\":{" + arguments + "}}}");
+                    assertEquals(200, shellCall.statusCode(), shellCall.body());
+                }
             }
         }
-        assertEquals(2, events.size());
-        assertEquals("Direct", events.get(0).transport());
-        assertEquals("Bridge", events.get(1).transport());
-        for (var event : events) {
+        var terminal = events.stream().filter(event -> !event.event().equals("shell_process_cancel")
+                && !event.event().equals("shell_input_requested")).toList();
+        assertEquals(2, terminal.size());
+        assertEquals(2, events.stream().filter(event -> event.event().equals("shell_process_cancel")).count());
+        assertEquals(2, events.stream().filter(event -> event.event().equals("shell_input_requested")).count());
+        assertFalse(events.stream().anyMatch(event -> java.util.Set.of(
+                "shell_process_read", "shell_process_write", "shell_process_status",
+                "shell_request_input").contains(event.event())));
+        assertEquals("Direct", terminal.get(0).transport());
+        assertEquals("Bridge", terminal.get(1).transport());
+        for (var event : terminal) {
             assertEquals("127.0.0.1", event.sourceIp());
             assertEquals("audit-test", event.source());
             assertEquals("ssh_close", event.event());
             assertEquals("Failed", event.status());
         }
+        assertTrue(events.stream().filter(event -> event.event().equals("shell_input_requested"))
+                .allMatch(event -> event.status().equals("Failed")
+                        && event.context().isEmpty() && event.target().equals("Unknown")
+                        && event.exitCode() == null));
     }
 
     private static HttpResponse<String> postAuditMcp(int port, String token, String session, String json)

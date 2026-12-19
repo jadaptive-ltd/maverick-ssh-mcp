@@ -34,6 +34,25 @@ class McpToolsetSshExecTest {
         assertEquals("", McpToolset.auditContext("shell_request_input", arguments, null));
     }
 
+    @Test
+    void shellExecutionAuditUsesTerminalLaunchStatusWithoutTransientStates() {
+        for (String operationStatus : List.of("running", "starting", "authentication_required",
+                "awaiting_approval", "processing")) {
+            var values = Map.<String, Object>of("status", operationStatus);
+            assertEquals("Success",
+                    McpToolset.auditStatus("shell_exec", McpToolsetHelpers.ok(values), values, null));
+        }
+        var exited = Map.<String, Object>of("status", "exited", "exitCode", 7);
+        assertEquals("Failed",
+                McpToolset.auditStatus("shell_execute_and_output", McpToolsetHelpers.ok(exited), exited, 7));
+        var denied = Map.<String, Object>of("approved", false);
+        assertEquals("Failed",
+                McpToolset.auditStatus("shell_exec", McpToolsetHelpers.ok(denied), denied, null));
+        var pending = Map.<String, Object>of("status", "running");
+        assertEquals("Started",
+                McpToolset.auditStatus("ssh_exec", McpToolsetHelpers.ok(pending), pending, null));
+    }
+
     @TempDir
     Path tempDir;
 
