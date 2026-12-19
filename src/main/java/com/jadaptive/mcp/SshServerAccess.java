@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.WeakHashMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +25,12 @@ public final class SshServerAccess implements SshConnectionGate {
     /** Optional endpoint controls shared by Open access and resolved account aliases. */
     public interface Inventory {
         void check(String host, int port) throws ToolPermissionDenied;
+        default void check(String host, int port, String username) throws ToolPermissionDenied {
+            check(host, port);
+        }
+        default void checkAccount(String host, int port, String username) throws ToolPermissionDenied {
+            check(host, port, username);
+        }
         void authenticated(String host, int port, com.sshtools.client.SshClient client) throws Exception;
     }
 
@@ -96,14 +103,17 @@ public final class SshServerAccess implements SshConnectionGate {
         }
         var entries = entries();
         for (JsonNode entry : entries) {
+            if (sameIdentity(entry, host, port, username)) {
+                throw new IllegalArgumentException("An SSH account already exists for this host, port and username.");
+            }
             if (alias.equals(entry.path("alias").asText())
-                    && (!host.equalsIgnoreCase(entry.path("host").asText())
+                    && (!normalizedHost(host).equals(normalizedHost(entry.path("host").asText()))
                         || port != entry.path("port").asInt()
                         || username.equals(entry.path("username").asText()))) {
                 throw new IllegalArgumentException("Alias must use the same host and port with a distinct username.");
             }
         }
-        if (inventory != null) inventory.check(host, port);
+        if (inventory != null) inventory.checkAccount(host, port, username);
         var entry = entries.addObject().put("id", java.util.UUID.randomUUID().toString()).put("alias", alias).put("host", host)
                 .put("port", port).put("username", username);
         var credentials = mapper.createObjectNode();
@@ -145,19 +155,22 @@ public final class SshServerAccess implements SshConnectionGate {
         int port = input.has("port") ? input.path("port").asInt() : selected.path("port").asInt();
         validate(alias, host, port, username);
 
-        boolean endpointChanged = !host.equalsIgnoreCase(selected.path("host").asText())
+        boolean endpointChanged = !normalizedHost(host).equals(normalizedHost(selected.path("host").asText()))
                 || port != selected.path("port").asInt();
         boolean identityChanged = endpointChanged || !username.equals(selected.path("username").asText());
         for (JsonNode candidate : entries) {
             if (candidate == selected) continue;
+            if (sameIdentity(candidate, host, port, username)) {
+                throw new IllegalArgumentException("An SSH account already exists for this host, port and username.");
+            }
             if (alias.equals(candidate.path("alias").asText())
-                    && (!host.equalsIgnoreCase(candidate.path("host").asText())
+                    && (!normalizedHost(host).equals(normalizedHost(candidate.path("host").asText()))
                         || port != candidate.path("port").asInt()
                         || username.equals(candidate.path("username").asText()))) {
                 throw new IllegalArgumentException("Alias must use the same host and port with a distinct username.");
             }
         }
-        if (endpointChanged && inventory != null) inventory.check(host, port);
+        if (identityChanged && inventory != null) inventory.checkAccount(host, port, username);
 
         for (String field : List.of("password", "privateKey", "passphrase")) {
             String flag = "clear" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
@@ -215,9 +228,33 @@ public final class SshServerAccess implements SshConnectionGate {
 
     public synchronized Target authorize(String alias, Integer port, String username, java.util.Set<String> grants)
             throws ToolPermissionDenied {
+        if (username == null || username.isBlank() || !username.equals(username.strip())) {
+            throw new ToolPermissionDenied("SSH username is required");
+        }
         var target = resolve(alias, port, username, grants);
-        if (inventory != null) inventory.check(target.host(), target.port());
+        if (inventory != null) inventory.check(target.host(), target.port(), username);
         return target;
+    }
+
+    public synchronized void discover(String host, int port, String username) throws Exception {
+        String rawHost = Objects.requireNonNull(host, "host").strip();
+        String rawUsername = Objects.requireNonNull(username, "username");
+        if (!rawUsername.equals(rawUsername.strip())) throw new IllegalArgumentException("Invalid SSH username.");
+        validate("ssh", rawHost, port, rawUsername);
+        var entries = entries();
+        for (JsonNode entry : entries) {
+            if (sameIdentity(entry, rawHost, port, rawUsername)) return;
+        }
+
+        String base = discoveryAlias(rawHost, port, rawUsername);
+        String alias = base;
+        int attempt = 0;
+        while (aliasExists(entries, alias)) {
+            alias = discoveryAliasSuffix(rawHost, port, rawUsername, base, ++attempt);
+        }
+        var input = mapper.createObjectNode().put("alias", alias).put("host", rawHost).put("port", port)
+                .put("username", rawUsername);
+        add(input);
     }
 
     @Override
@@ -240,7 +277,16 @@ public final class SshServerAccess implements SshConnectionGate {
             throws ToolPermissionDenied {
         SshDestinationPolicy selected = policy.get();
         if (selected == SshDestinationPolicy.OPEN) {
-            return new Target(alias, port == null ? 22 : port, null, null, null);
+            int endpointPort = port == null ? 22 : port;
+            // Open allows raw destinations. A direct token needs an explicit grant
+            // to use stored credentials, even when the destination is unrestricted.
+            for (JsonNode entry : entries()) {
+                if ((grants == null || grants.contains(grantId(entry)))
+                        && sameIdentity(entry, alias, endpointPort, username)) {
+                    return target(alias, endpointPort, entry);
+                }
+            }
+            return target(alias, endpointPort, null);
         }
         for (JsonNode entry : entries()) {
             if (grants != null && !grants.contains(grantId(entry))) continue;
@@ -253,12 +299,7 @@ public final class SshServerAccess implements SshConnectionGate {
                 host = SshDestinationPolicy.loopbackAddress(host);
             }
             try {
-                JsonNode credentials = entry.hasNonNull("credentials")
-                        ? mapper.readTree(encryption().decrypt(entry.path("credentials").asText()))
-                        : mapper.createObjectNode();
-                return new Target(host, configuredPort,
-                        credentials.path("password").asText(null), credentials.path("privateKey").asText(null),
-                        credentials.path("passphrase").asText(null));
+                return target(host, configuredPort, entry);
             } catch (Exception exception) {
                 throw new ToolPermissionDenied("Could not unlock the node's SSH credentials");
             }
@@ -283,6 +324,56 @@ public final class SshServerAccess implements SshConnectionGate {
                 || port < 1 || port > 65535) {
             throw new IllegalArgumentException("Invalid alias, hostname, port or username.");
         }
+    }
+
+    public static String normalizedHost(String host) {
+        String normalized = Objects.requireNonNull(host, "host").toLowerCase(Locale.ROOT);
+        while (normalized.endsWith(".")) normalized = normalized.substring(0, normalized.length() - 1);
+        if ("localhost".equals(normalized)) return "127.0.0.1";
+        if (normalized.matches("(?:0{1,4}:){7}0*1")) return "::1";
+        return normalized;
+    }
+
+    private Target target(String host, int port, JsonNode entry) throws ToolPermissionDenied {
+        if (entry == null) return new Target(host, port, null, null, null);
+        try {
+            JsonNode credentials = credentials(entry);
+            return new Target(host, port, credentials.path("password").asText(null),
+                    credentials.path("privateKey").asText(null), credentials.path("passphrase").asText(null));
+        } catch (Exception exception) {
+            throw new ToolPermissionDenied("Could not unlock the node's SSH credentials");
+        }
+    }
+
+    private static boolean sameIdentity(JsonNode entry, String host, int port, String username) {
+        return port == entry.path("port").asInt()
+                && username.equals(entry.path("username").asText())
+                && normalizedHost(host).equals(normalizedHost(entry.path("host").asText()));
+    }
+
+    private static String discoveryAlias(String host, int port, String username) {
+        String normalized = normalizedHost(host);
+        if (normalized.matches("[a-z0-9][a-z0-9._-]{0,62}")) return normalized;
+        return "ssh-" + identityHash(host, port, username, 16);
+    }
+
+    private static String discoveryAliasSuffix(String host, int port, String username, String base, int attempt) {
+        String suffix = "-" + identityHash(host, port, username, 12) + "-" + attempt;
+        int available = 63 - suffix.length();
+        return (base.length() > available ? base.substring(0, available) : base) + suffix;
+    }
+
+    private static boolean aliasExists(ArrayNode entries, String alias) {
+        for (JsonNode entry : entries) {
+            if (alias.equals(entry.path("alias").asText())) return true;
+        }
+        return false;
+    }
+
+    private static String identityHash(String host, int port, String username, int length) {
+        String identity = normalizedHost(host) + "\0" + port + "\0" + username;
+        return java.util.UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .toString().replace("-", "").substring(0, length);
     }
 
     private JsonNode credentials(JsonNode entry) throws Exception {

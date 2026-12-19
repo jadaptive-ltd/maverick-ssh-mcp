@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
@@ -84,8 +85,8 @@ class SshServerAccessTest {
                 """.formatted(endpointId)));
         String usernameId = (String) access.list().getFirst().get("id");
         assertNotEquals(endpointId, usernameId);
-        assertEquals(checksBeforeUsernameEdit, inventoryChecks.get(),
-                "username edits do not recheck endpoint inventory");
+        assertEquals(checksBeforeUsernameEdit + 1, inventoryChecks.get(),
+                "username identity edits recheck inventory");
         target = access.authorize("deploy", 2200, "new-user", Set.of(usernameId));
         assertNull(target.password());
         assertNull(target.privateKey());
@@ -191,6 +192,77 @@ class SshServerAccessTest {
                 {"id":"%s","alias":"renamed"}
                 """.formatted(legacyId)));
         assertEquals(legacyId, reopened.list().getFirst().get("id"));
+    }
+
+    @Test
+    void openPolicyUsesRawHostsAndOnlyProvidesCredentialsForMatchingAccounts() throws Exception {
+        var state = new FileLocalAccessStore(directory.resolve("open"));
+        var configured = new SshServerAccess(state);
+        configured.add(mapper.readTree("""
+                {"alias":"friendly-name","host":"ssh.example.test.","port":2222,
+                 "username":"runner","password":"saved-secret"}
+                """));
+        String grant = (String) configured.list().getFirst().get("id");
+        var checked = new AtomicReference<String>();
+        var access = new SshServerAccess(state, () -> SshDestinationPolicy.OPEN, new SshServerAccess.Inventory() {
+            @Override
+            public void check(String host, int port) {
+                fail("legacy endpoint-only check should not be used");
+            }
+
+            @Override
+            public void check(String host, int port, String username) {
+                checked.set(host + ":" + port + ":" + username);
+            }
+
+            @Override
+            public void authenticated(String host, int port, com.sshtools.client.SshClient client) {}
+        });
+
+        var trusted = access.authorize("SSH.EXAMPLE.TEST", 2222, "runner");
+        assertEquals("SSH.EXAMPLE.TEST", trusted.host());
+        assertEquals("saved-secret", trusted.password());
+        assertEquals("SSH.EXAMPLE.TEST:2222:runner", checked.get());
+
+        var granted = access.authorize("ssh.example.test", 2222, "runner", Set.of(grant));
+        assertEquals("ssh.example.test", granted.host());
+        assertEquals("saved-secret", granted.password());
+        assertNull(access.authorize("ssh.example.test", 2222, "runner", Set.of("different")).password());
+        assertNull(access.authorize("ssh.example.test", 2222, "runner", Set.of()).password());
+        assertNull(access.authorize("friendly-name", 2222, "runner", Set.of(grant)).password());
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("other.example.test", 22, ""));
+    }
+
+    @Test
+    void discoveryIsIdempotentAndUsesNormalizedIdentity() throws Exception {
+        var state = new CountingStore(new FileLocalAccessStore(directory.resolve("discovery")));
+        var access = new SshServerAccess(state);
+        access.discover("Example.TEST.", 2222, "runner");
+        assertEquals(1, access.list().size());
+        assertEquals("example.test", access.list().getFirst().get("alias"));
+        assertEquals(Boolean.FALSE, access.list().getFirst().get("hasCredentials"));
+
+        int writes = state.writes();
+        access.discover("example.test", 2222, "runner");
+        assertEquals(writes, state.writes());
+        assertEquals(1, access.list().size());
+
+        access.add(mapper.readTree("""
+                {"alias":"taken.example.test","host":"other.example.test","username":"runner"}
+                """));
+        access.discover("Taken.example.test", 2222, "runner");
+        assertEquals(3, access.list().size());
+        assertNotEquals("taken.example.test", access.list().get(2).get("alias"));
+        assertThrows(IllegalArgumentException.class, () -> access.add(mapper.readTree("""
+                {"alias":"duplicate","host":"EXAMPLE.TEST.","port":2222,"username":"runner"}
+                """)));
+    }
+
+    @Test
+    void normalizedHostHandlesLoopbacksAndIpv6() {
+        assertEquals("example.test", SshServerAccess.normalizedHost("EXAMPLE.TEST."));
+        assertEquals("127.0.0.1", SshServerAccess.normalizedHost("LOCALHOST."));
+        assertEquals("::1", SshServerAccess.normalizedHost("0000:0000:0000:0000:0000:0000:0000:0001"));
     }
 
     private static SshServerAccess.Inventory inventory(Runnable check) {

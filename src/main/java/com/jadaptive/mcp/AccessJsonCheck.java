@@ -45,6 +45,22 @@ final class AccessJsonCheck {
             String persisted = store.read(LocalAccessStore.Section.SSH_SERVERS);
             require(!persisted.contains("synthetic-password") && !persisted.contains("synthetic-passphrase")
                     && mapper.readTree(persisted).isArray(), "encrypted account representation");
+            var openServers = new SshServerAccess(
+                    new FileLocalAccessStore(root.resolve("access")), () -> SshDestinationPolicy.OPEN);
+            var openTarget = openServers.authorize("SSH.EXAMPLE.INVALID.", 2222, "fixture");
+            require("SSH.EXAMPLE.INVALID.".equals(openTarget.host())
+                    && "synthetic-password".equals(openTarget.password()), "open raw host credentials");
+            require(openServers.authorize(
+                    "ssh.example.invalid", 2222, "fixture", java.util.Set.of("different")).password() == null,
+                    "open token grant restriction");
+            openServers.discover("DISCOVERED.EXAMPLE.INVALID.", 2200, "auto");
+            int discoveredCount = openServers.list().size();
+            openServers.discover("discovered.example.invalid", 2200, "auto");
+            require(openServers.list().size() == discoveredCount && "127.0.0.1".equals(
+                    SshServerAccess.normalizedHost("LOCALHOST.")), "account discovery");
+            expectIllegalArgument(() -> openServers.add(mapper.readTree("""
+                    {"alias":"duplicate","host":"SSH.EXAMPLE.INVALID.","port":2222,"username":"fixture"}
+                    """)), "normalized account duplicate");
 
             reopenedServers.update(mapper.readTree("""
                     {"id":"GRANT","alias":"Builds","password":" "}
