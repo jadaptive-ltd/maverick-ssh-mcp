@@ -293,13 +293,17 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("shell_request_input", "Request exactly one masked line directly from an authenticated local user for a running secureInput process. The approval shows the complete command. Show only the returned approval URL. Never request secrets in chat. Google Cloud login links come from the command and retain trusted-origin checks. Poll ssh_auth_status until delivered, then check shell_process_status for exit code. Echoes are redacted per output stream by default, or all post-input output is suppressed by policy.",
+        spec.toolCall(tool("shell_request_input", "Request one masked line from an authenticated user for a running secureInput process. Read the prompt with shell_process_read first. Put instructions and any sign-in URL from the command in displayFields. The user sees the full command and destination domains. Show only the returned approval URL. Never request secrets in chat. Poll ssh_auth_status until delivered or terminal failure. After delivery drain shell_process_read and check shell_process_status for the exit code. Exact echoes are redacted across output streams by default, or all post-input output is suppressed by policy.",
                 """
                 {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
                   "processHandle":{"description":"Process handle for a running isolated secure-input command.","type":"string"},"title":{"description":"Optional title shown in the local input prompt.","type":"string","maxLength":100},
                   "description":{"description":"Optional explanation shown in the local input prompt; the requesting client is identified separately.","type":"string","maxLength":512},"inputLabel":{"description":"Optional label for the single line collected in the local input prompt.","type":"string","maxLength":100},
-                  "links":{"description":"Optional trusted-origin HTTPS links copied exactly from process output for display in the prompt.","type":"array","maxItems":3,"items":{"type":"object","required":["label","url"],"additionalProperties":false,
-                    "properties":{"label":{"description":"Human-readable label for the observed link.","type":"string","maxLength":80},"url":{"description":"HTTPS URL previously printed by the running command; it must pass configured provenance checks.","type":"string","maxLength":4096}}}},
+                  "links":{"description":"Optional HTTPS links with DNS hostnames to display in the prompt; cannot be combined with displayFields. MAVERICK_INPUT_LINK_HOSTS restricts hosts when configured.","type":"array","maxItems":3,"items":{"type":"object","required":["label","url"],"additionalProperties":false,
+                    "properties":{"label":{"description":"Human-readable label for the link.","type":"string","maxLength":80},"url":{"description":"HTTPS URL with a DNS hostname and no userinfo; its host must pass the optional configured allowlist.","type":"string","maxLength":4096}}}},
+                  "displayFields":{"description":"Up to eight fields. Text is grouped first (512 characters combined), followed by up to three HTTPS links. Cannot be combined with description or links.","type":"array","minItems":1,"maxItems":8,"items":{"oneOf":[
+                    {"type":"object","required":["type","value"],"additionalProperties":false,"properties":{"type":{"description":"Display field discriminator; text appends value to the prompt description.","type":"string","const":"text"},"value":{"description":"Printable text to add to the prompt description.","type":"string","maxLength":512}}},
+                    {"type":"object","required":["type","label","url"],"additionalProperties":false,"properties":{"type":{"description":"Display field discriminator; link creates an HTTPS action in the prompt.","type":"string","const":"link"},"label":{"description":"Human-readable label for the link.","type":"string","maxLength":80},"url":{"description":"HTTPS URL with a DNS hostname and no userinfo; its host must pass the optional configured allowlist.","type":"string","maxLength":4096}}}
+                  ]}},
                   "sensitive":{"description":"Marks the requested line as sensitive; only true is accepted and the effective default is true.","type":"boolean","enum":[true]},"eol":{"description":"Line ending appended after the collected input; defaults to LF.","type":"string","enum":["NONE","LF","CR","CRLF"],"default":"LF"},
                   "timeoutSeconds":{"description":"Seconds before the local input request expires; defaults to 300.","type":"integer","minimum":5,"maximum":300},"confirm":{"description":"Explicitly confirm requesting input when required by policy.","type":"boolean"}}}
                 """),
@@ -1384,11 +1388,8 @@ final class McpToolset {
             var request = broker.startInput(owner, ssh.getHost(), ssh.getPort(), context.identity(),
                     ssh.getConnection().getHostKey().getFingerprint(), input, process);
             return ok(request.initial());
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return error("Secure input interrupted.");
         } catch (Exception invalid) {
-            return error("Secure input unavailable. Check the process, options and links. For Google login wait for the command to print its URL.");
+            return error("Secure input unavailable. Check the process, policy, display fields and links.");
         }
     }
 

@@ -2,6 +2,8 @@ package com.jadaptive.mcp;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 final class InteractionJsonCheck {
@@ -25,6 +27,28 @@ final class InteractionJsonCheck {
                 && json.at("/input/links/0/label").asText().equals("Help")
                 && json.at("/fields/0/masked").asBoolean()
                 && json.at("/retentionOptions/1").asText().equals("SAVED"), "interaction shape");
+
+        Map<String, Object> arguments = mapper.readValue("""
+                {
+                  "displayFields": [
+                    {"type": "text", "value": "First"},
+                    {"type": "text", "value": "Second"},
+                    {"type": "link", "label": "Open", "url": "https://example.invalid/open"}
+                  ]
+                }
+                """, new TypeReference<>() {});
+        var displayPrompt = ShellInput.parse(arguments, "printf fixture", null).prompt();
+        var displayChallenge = new InteractionProvider.Challenge("request-2", "challenge-2", "pending",
+                "password", "ssh.example.invalid", 2222, "fixture", "SHA256:fixture",
+                Instant.parse("2030-01-01T00:00:00Z"),
+                List.of(new InteractionProvider.Field("password", "Password", true)),
+                List.of(InteractionProvider.Retention.ONCE), false, displayPrompt);
+        var displayJson = mapper.readTree(mapper.writeValueAsString(
+                LocalInteractionProvider.form(displayChallenge)));
+        require(displayJson.at("/input/description").asText().equals("First\nSecond")
+                && displayJson.at("/input/links/0/label").asText().equals("Open")
+                && displayJson.at("/input/links/0/url").asText().equals("https://example.invalid/open"),
+                "display fields");
     }
 
     private static void require(boolean passed, String section) {

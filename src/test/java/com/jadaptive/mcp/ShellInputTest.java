@@ -12,7 +12,8 @@ import org.junit.jupiter.api.Timeout;
 
 @Timeout(15)
 class ShellInputTest {
-    static final String URL = "https://accounts.google.com/o/oauth2/auth?client_id=test&state=x";
+    static final String URL = "https://auth.example.test/oauth2/auth?client_id=test&state=x";
+    static final String COMMAND = "read-token --account demo";
 
     static class Channel implements ManagedShellProcess.Dedicated {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -73,7 +74,7 @@ class ShellInputTest {
         assertEquals(ShellInput.InputPolicy.RESTRICTED, ShellInput.inputPolicy(null, ""));
         assertFalse(ShellInput.allowed(command, null, ""));
         assertTrue(ShellInput.allowed(command, "restricted", command));
-        assertTrue(ShellInput.allowed(ShellInput.GOOGLE, "restricted", ""));
+        assertFalse(ShellInput.allowed("implicit-special-command", "restricted", ""));
         assertFalse(ShellInput.allowed(command, "disabled", command));
         assertFalse(ShellInput.allowed(command, "unknown", command));
         assertTrue(ShellInput.allowed(command, "user-approved", command + "\n" + "another"));
@@ -88,24 +89,64 @@ class ShellInputTest {
 
     @Test void approvalKeepsTheFullCommandAndFitsDescriptionRelays() {
         String command = ("tool --argument 'two  spaces' ").repeat(120) + "tail";
-        var input = ShellInput.parse(Map.of("description", "x".repeat(512)), command, "");
+        var input = ShellInput.parse(Map.of("description", "x".repeat(512)), command, null);
         var requested = input.requestedBy("client\u202e" + "source".repeat(100));
         assertEquals(command, requested.prompt().command());
         assertFalse(requested.prompt().description().contains("\u202e"));
         assertTrue(requested.prompt().description().length() <= ShellInput.DESCRIPTION_LIMIT);
     }
 
-    @Test void rejectsUnobservedOrMisleadingLinks() {
-        for (String url : List.of(URL + "x", "https://accounts.google.com@evil.example/", "javascript:test")) {
+    @Test void acceptsDisplayFieldsAndRejectsAmbiguousOrMalformedFields() {
+        var input = ShellInput.parse(Map.of("displayFields", List.of(
+                Map.of("type", "text", "value", "First"),
+                Map.of("type", "link", "label", "Sign in", "url", URL),
+                Map.of("type", "text", "value", "Second"))), COMMAND, null);
+        assertEquals("First\nSecond", input.prompt().description());
+        assertEquals(URL, input.prompt().links().getFirst().url());
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(Map.of(
+                "displayFields", List.of(Map.of("type", "text", "value", "x")),
+                "description", "ambiguous"), COMMAND, null));
+        for (Object field : List.of(
+                Map.of("type", "text", "value", "x", "extra", "bad"),
+                Map.of("type", "link", "label", "x"),
+                Map.of("type", "unknown", "value", "x"))) {
             assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
-                    Map.of("links", List.of(Map.of("url", url))), ShellInput.GOOGLE, URL));
+                    Map.of("displayFields", List.of(field)), COMMAND, null));
         }
-        String misleading = ShellInput.GOOGLE + " && other";
-        assertFalse(ShellInput.google(misleading));
-        assertFalse(ShellInput.allowed(misleading, "restricted", ""));
-        assertTrue(ShellInput.parse(Map.of(), misleading, URL).prompt().links().isEmpty());
-        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(Map.of("eol", "bad"), ShellInput.GOOGLE, URL));
-        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(Map.of("timeoutSeconds", 301), ShellInput.GOOGLE, URL));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", List.of()), COMMAND, null));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", java.util.Collections.nCopies(9,
+                        Map.of("type", "text", "value", "x"))), COMMAND, null));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", List.of(
+                        Map.of("type", "text", "value", "x".repeat(300)),
+                        Map.of("type", "text", "value", "y".repeat(300)))), COMMAND, null));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", List.of(Map.of("type", "text", "value", "x\nspoof"))),
+                COMMAND, null));
+    }
+
+    @Test void rejectsUnsafeOrDisallowedLinks() {
+        for (String url : List.of("https://auth.example.test@evil.example/", "javascript:test",
+                "https://example.com:8443/path", "https://example.com/path#section",
+                "https://example.com?query", "https://0x7f000001/", "HTTPS://example.com/",
+                "https://127.0.0.1/path", "https://[::1]/", "https://example.com/line\nbreak")) {
+            assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                    Map.of("links", List.of(Map.of("label", "Open", "url", url))), COMMAND, null));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", List.of(Map.of("type", "link", "label", "Open", "url", URL))),
+                COMMAND, ""));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("displayFields", List.of(Map.of("type", "link", "label", "Open", "url", URL))),
+                COMMAND, "example.com"));
+        assertEquals(URL, ShellInput.parse(Map.of("links", List.of(
+                Map.of("label", "Open", "url", URL))), COMMAND, "auth.example.test\n")
+                .prompt().links().getFirst().url());
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(Map.of("eol", "bad"), COMMAND, null));
+        assertThrows(IllegalArgumentException.class, () -> ShellInput.parse(
+                Map.of("timeoutSeconds", 301), COMMAND, null));
     }
 
     @Test void cancellationAndTimeoutCloseTheChannelWithoutWriting() throws Exception {
@@ -117,9 +158,9 @@ class ShellInputTest {
                     public String name() { return "test"; }
                     public AutoCloseable start(Requests requests) { return () -> {}; }
                 });
-                process.startDedicated(channel, ShellInput.GOOGLE);
+                process.startDedicated(channel, COMMAND);
                 var request = broker.startInput("owner", "host", 22, "user", "fp",
-                        ShellInput.parse(Map.of(), ShellInput.GOOGLE, URL), process);
+                        ShellInput.parse(Map.of(), COMMAND), process);
                 request.initial();
                 var form = request.interactiveChallenge();
                 if (!timeout) process.interrupt();
@@ -128,6 +169,39 @@ class ShellInputTest {
                 assertEquals(0, channel.bytes.size());
                 assertFalse(process.active());
             } finally { channel.close(); }
+        }
+    }
+
+    @Test void mockInteractiveScriptRemainsReadableThroughRequestAndDelivery() throws Exception {
+        var channel = new Channel();
+        var process = new ManagedShellProcess("shell", "terminal", () -> {});
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
+            broker.setInteractionProvider(testProvider());
+            process.startDedicated(channel, "mock-input-script");
+            channel.echo.write("Enter access token: ".getBytes(StandardCharsets.UTF_8));
+            channel.echo.flush();
+            assertEquals("Enter access token: ", awaitOutput(process, "access token"));
+
+            var specification = process.specification(Map.of("displayFields", List.of(
+                    Map.of("type", "text", "value", "Enter a token for the mock script"),
+                    Map.of("type", "link", "label", "Token help", "url", "https://help.example.test/token"))));
+            var request = broker.startInput("session", "host", 22, "user", "fingerprint",
+                    specification, process);
+            assertEquals("authentication_required", request.initial().get("status"));
+            assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of("fixture-token")));
+            awaitDelivered(request);
+
+            channel.echo.write("accepted\n".getBytes(StandardCharsets.UTF_8));
+            channel.echo.flush();
+            channel.close();
+            process.await(3000);
+            assertEquals("accepted\n", process.view("p", 4096).get("output"));
+            assertEquals("exited", process.view("p", 0).get("status"));
+            assertEquals("fixture-token\n", channel.bytes.toString(StandardCharsets.UTF_8));
+            assertEquals(List.of("Enter a token for the mock script"),
+                    specification.prompt().description().lines().toList());
+        } finally {
+            channel.close();
         }
     }
 
@@ -141,11 +215,12 @@ class ShellInputTest {
                     public AutoCloseable start(Requests requests) { return () -> {}; }
                 };
                 broker.setInteractionProvider(provider);
-                process.startDedicated(channel, ShellInput.GOOGLE);
+                process.startDedicated(channel, COMMAND);
                 channel.echo.write((URL + "\n").getBytes(StandardCharsets.UTF_8));
                 channel.echo.flush();
                 while (process.view("p", 4096).get("output").toString().isEmpty()) Thread.sleep(10);
-                var spec = process.specification(Map.of("eol", eol.name()));
+                var spec = process.specification(Map.of("eol", eol.name(), "links",
+                        List.of(Map.of("label", "Authenticate", "url", URL))));
                 var request = broker.startInput("session", "host", 22, "user", "fingerprint", spec, process);
                 assertEquals("authentication_required", request.initial().get("status"));
                 assertNull(broker.get(request.id, "other"));
@@ -157,9 +232,9 @@ class ShellInputTest {
                     var page = client.send(java.net.http.HttpRequest.newBuilder(uri).GET().build(),
                             java.net.http.HttpResponse.BodyHandlers.ofString());
                     assertEquals(200, page.statusCode());
-                    assertTrue(page.body().contains("accounts.google.com"));
+                    assertTrue(page.body().contains("auth.example.test"));
                     assertTrue(page.body().contains("noopener noreferrer"));
-                    assertTrue(page.body().contains(ShellInput.GOOGLE));
+                    assertTrue(page.body().contains(COMMAND));
                     assertTrue(page.body().contains("client_id=test&amp;state=x"));
                 }
                 assertEquals(URL, form.input().links().getFirst().url());

@@ -44,6 +44,10 @@ class McpToolDescriptionsContractTest {
                       "description":{"type":"string","maxLength":512},"inputLabel":{"type":"string","maxLength":100},
                       "links":{"type":"array","maxItems":3,"items":{"type":"object","required":["label","url"],"additionalProperties":false,
                         "properties":{"label":{"type":"string","maxLength":80},"url":{"type":"string","maxLength":4096}}}},
+                      "displayFields":{"type":"array","minItems":1,"maxItems":8,"items":{"oneOf":[
+                        {"type":"object","required":["type","value"],"additionalProperties":false,"properties":{"type":{"type":"string","const":"text"},"value":{"type":"string","maxLength":512}}},
+                        {"type":"object","required":["type","label","url"],"additionalProperties":false,"properties":{"type":{"type":"string","const":"link"},"label":{"type":"string","maxLength":80},"url":{"type":"string","maxLength":4096}}}
+                      ]}},
                       "sensitive":{"type":"boolean","enum":[true]},"eol":{"type":"string","enum":["NONE","LF","CR","CRLF"],"default":"LF"},
                       "timeoutSeconds":{"type":"integer","minimum":5,"maximum":300},"confirm":{"type":"boolean"}}}
                     """,

@@ -5,12 +5,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
-/** Input controls are chosen by the caller. Destinations and URL provenance come from the node. */
+/** Input controls are chosen by the caller; destinations and command visibility come from the process. */
 record ShellInput(InteractionProvider.InputPrompt prompt, String label, Eol eol, int timeoutSeconds) {
-    static final String GOOGLE = "gcloud auth login --no-launch-browser";
     static final int DESCRIPTION_LIMIT = 512;
+    static final int DISPLAY_FIELD_LIMIT = 8;
+    static final int LINK_LIMIT = 3;
     enum InputPolicy {
         DISABLED,
         USER_APPROVED,
@@ -24,10 +24,6 @@ record ShellInput(InteractionProvider.InputPrompt prompt, String label, Eol eol,
         NONE(""), LF("\n"), CR("\r"), CRLF("\r\n");
         final String suffix;
         Eol(String suffix) { this.suffix = suffix; }
-    }
-
-    static boolean google(String command) {
-        return GOOGLE.equals(command) || ("~/google-cloud-sdk/bin/" + GOOGLE).equals(command);
     }
 
     static boolean allowed(String command) {
@@ -46,7 +42,7 @@ record ShellInput(InteractionProvider.InputPrompt prompt, String label, Eol eol,
         return switch (policy) {
             case DISABLED -> false;
             case USER_APPROVED -> true;
-            case RESTRICTED -> google(command) || configuredCommands != null
+            case RESTRICTED -> configuredCommands != null
                     && configuredCommands.lines().anyMatch(command::equals);
         };
     }
@@ -91,8 +87,8 @@ record ShellInput(InteractionProvider.InputPrompt prompt, String label, Eol eol,
 
     static String text(Object value, String fallback, int limit) {
         if (value == null) return fallback;
-        if (!(value instanceof String text) || text.isBlank() || text.length() > limit ||
-                text.matches("(?s).*[\\p{Cc}\\p{Cf}].*")) throw new IllegalArgumentException();
+        if (!(value instanceof String text) || text.isBlank() || text.length() > limit
+                || !printable(text)) throw new IllegalArgumentException();
         return text;
     }
 
@@ -116,54 +112,158 @@ record ShellInput(InteractionProvider.InputPrompt prompt, String label, Eol eol,
                 prompt.eol(), prompt.links()), label, eol, timeoutSeconds);
     }
 
-    static ShellInput parse(Map<String,Object> args, String command, String observed) {
-        if (!displayable(command) || observed == null
-                || !Set.of("processHandle", "title", "description", "inputLabel", "links",
+    static ShellInput parse(Map<String,Object> args, String command) {
+        return parse(args, command, System.getenv("MAVERICK_INPUT_LINK_HOSTS"));
+    }
+
+    static ShellInput parse(Map<String,Object> args, String command, String allowedHosts) {
+        if (!displayable(command)
+                || !Set.of("processHandle", "title", "description", "inputLabel", "links", "displayFields",
                 "sensitive", "eol", "timeoutSeconds", "confirm").containsAll(args.keySet())
                 || !Boolean.TRUE.equals(args.getOrDefault("sensitive", true))) throw new IllegalArgumentException();
         var eol = Eol.valueOf(text(args.get("eol"), "LF", 4));
         Object seconds = args.getOrDefault("timeoutSeconds", 300);
         if (!(seconds instanceof Number n) || n.intValue() < 5 || n.intValue() > 300 ||
                 n.doubleValue() != n.intValue()) throw new IllegalArgumentException();
-        var links = new ArrayList<InteractionProvider.Link>();
-        boolean google = google(command);
-        var found = Pattern.compile("(?<!\\S)https://[^\\s]+").matcher(observed);
-        var urls = new java.util.LinkedHashSet<String>();
-        while (found.find()) urls.add(found.group());
-        if (!(args.getOrDefault("links", List.of()) instanceof List<?> supplied) || supplied.size() > 3)
-            throw new IllegalArgumentException();
-        for (Object item : supplied) {
-            if (!(item instanceof Map<?,?> link) || !(link.get("url") instanceof String url)
-                    || !urls.contains(url) || !permitted(url, google)) throw new IllegalArgumentException();
-            links.add(new InteractionProvider.Link(text(link.get("label"), "Open link", 80), url));
-        }
-        if (google && links.isEmpty()) {
-            String url = urls.stream().filter(u -> permitted(u, true)).findFirst().orElseThrow();
-            links.add(new InteractionProvider.Link("Authenticate with Google", url));
+        List<InteractionProvider.Link> links;
+        String description;
+        if (args.containsKey("displayFields")) {
+            if (args.containsKey("description") || args.containsKey("links")) throw new IllegalArgumentException();
+            var display = displayFields(args.get("displayFields"), allowedHosts);
+            description = display.description();
+            links = display.links();
+        } else {
+            description = text(args.get("description"),
+                    "Submit only if you trust this command and destination.", DESCRIPTION_LIMIT);
+            links = links(args.getOrDefault("links", List.of()), allowedHosts);
         }
         var prompt = new InteractionProvider.InputPrompt(
-                text(args.get("title"), google ? "Google Cloud Authentication" : "Secure interactive input", 100),
-                text(args.get("description"), google ? "Sign in with Google and enter the authorization code below." :
-                        "Submit only if you trust this command and destination.", DESCRIPTION_LIMIT),
-                command, eol.name(), links);
-        return new ShellInput(prompt, text(args.get("inputLabel"), google ? "Authorization code" : "Input", 100),
-                eol, n.intValue());
+                text(args.get("title"), "Secure interactive input", 100),
+                description, command, eol.name(), links);
+        return new ShellInput(prompt, text(args.get("inputLabel"), "Input", 100), eol, n.intValue());
     }
 
-    static boolean googleLinkReady(String transcript) {
-        var links = Pattern.compile("(?<!\\S)https://[^\\s]+(?=\\s)").matcher(transcript);
-        while (links.find()) if (permitted(links.group(), true)) return true;
+    private record Display(String description, List<InteractionProvider.Link> links) {}
+
+    private static Display displayFields(Object value, String allowedHosts) {
+        if (!(value instanceof List<?> fields) || fields.isEmpty() || fields.size() > DISPLAY_FIELD_LIMIT)
+            throw new IllegalArgumentException();
+        var text = new ArrayList<String>();
+        var links = new ArrayList<InteractionProvider.Link>();
+        for (Object item : fields) {
+            if (!(item instanceof Map<?, ?> field) || !(field.get("type") instanceof String type)) {
+                throw new IllegalArgumentException();
+            }
+            switch (type) {
+                case "text" -> {
+                    if (!field.keySet().equals(Set.of("type", "value"))
+                            || !(field.get("value") instanceof String supplied)) throw new IllegalArgumentException();
+                    text.add(text(supplied, null, DESCRIPTION_LIMIT));
+                }
+                case "link" -> {
+                    if (!field.keySet().equals(Set.of("type", "label", "url"))
+                            || !(field.get("label") instanceof String)) throw new IllegalArgumentException();
+                    links.add(link(field, allowedHosts));
+                }
+                default -> throw new IllegalArgumentException();
+            }
+        }
+        if (links.size() > LINK_LIMIT) throw new IllegalArgumentException();
+        String description = text.isEmpty()
+                ? "Submit only if you trust this command and destination."
+                : String.join("\n", text);
+        if (description.length() > DESCRIPTION_LIMIT)
+            throw new IllegalArgumentException();
+        return new Display(description, links);
+    }
+
+    private static List<InteractionProvider.Link> links(Object value, String allowedHosts) {
+        if (!(value instanceof List<?> supplied) || supplied.size() > LINK_LIMIT) throw new IllegalArgumentException();
+        var links = new ArrayList<InteractionProvider.Link>(supplied.size());
+        for (Object item : supplied) {
+            if (!(item instanceof Map<?, ?> field)) throw new IllegalArgumentException();
+            links.add(link(field, allowedHosts));
+        }
+        return links;
+    }
+
+    private static InteractionProvider.Link link(Map<?, ?> field, String allowedHosts) {
+        if (!(field.get("url") instanceof String url) || !permitted(url, allowedHosts))
+            throw new IllegalArgumentException();
+        return new InteractionProvider.Link(text(field.get("label"), "Open link", 80), url);
+    }
+
+    private static boolean permitted(String url, String allowedHosts) {
+        try {
+            URI uri = URI.create(url);
+            if (url.length() > 4096 || !printable(url) || hasWhitespace(url)
+                    || !url.startsWith("https://") || uri.getRawFragment() != null || uri.getRawUserInfo() != null
+                    || uri.getHost() == null || !uri.getHost().equals(uri.getRawAuthority())
+                    || uri.getRawQuery() != null && uri.getRawPath().isEmpty()
+                    || !dnsHost(uri.getHost()))
+                return false;
+            return allowedHosts == null || allowedHosts.lines()
+                    .anyMatch(host -> dnsHost(host) && uri.getHost().equalsIgnoreCase(host));
+        } catch (IllegalArgumentException badUrl) { return false; }
+    }
+
+    private static boolean dnsHost(String host) {
+        if (host.isEmpty() || host.length() > 253 || !host.chars().allMatch(c ->
+                c == '.' || c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z'
+                        || c >= 'a' && c <= 'z')) return false;
+        boolean hasLetter = false;
+        boolean numericAddress = true;
+        int start = 0;
+        for (int index = 0; index <= host.length(); index++) {
+            if (index != host.length() && host.charAt(index) != '.') continue;
+            if (index == start || index - start > 63 || host.charAt(start) == '-' || host.charAt(index - 1) == '-')
+                return false;
+            String label = host.substring(start, index);
+            numericAddress &= isDecimalNumber(label) || isHexNumber(label);
+            for (int offset = start; offset < index; offset++) {
+                hasLetter |= Character.isLetter(host.charAt(offset));
+            }
+            start = index + 1;
+        }
+        return hasLetter && !numericAddress;
+    }
+
+    private static boolean isDecimalNumber(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (character < '0' || character > '9') return false;
+        }
+        return !value.isEmpty();
+    }
+
+    private static boolean isHexNumber(String value) {
+        if (value.length() < 3 || value.charAt(0) != '0'
+                || value.charAt(1) != 'x' && value.charAt(1) != 'X') return false;
+        for (int index = 2; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (!(character >= '0' && character <= '9') && !(character >= 'a' && character <= 'f')
+                    && !(character >= 'A' && character <= 'F')) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasWhitespace(String value) {
+        for (int offset = 0; offset < value.length();) {
+            int cp = value.codePointAt(offset);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) return true;
+            offset += Character.charCount(cp);
+        }
         return false;
     }
 
-    private static boolean permitted(String url, boolean google) {
-        try {
-            URI uri = URI.create(url);
-            if (url.length() > 4096 || !"https".equals(uri.getScheme()) || uri.getHost() == null
-                    || !uri.getHost().equals(uri.getRawAuthority()) || uri.getFragment() != null) return false;
-            if (google) return uri.getHost().equals("accounts.google.com") &&
-                    Set.of("/o/oauth2/auth", "/o/oauth2/v2/auth").contains(uri.getRawPath());
-            return System.getenv().getOrDefault("MAVERICK_INPUT_LINK_HOSTS", "").lines().anyMatch(uri.getHost()::equals);
-        } catch (IllegalArgumentException badUrl) { return false; }
+    private static boolean printable(String value) {
+        for (int offset = 0; offset < value.length();) {
+            int cp = value.codePointAt(offset);
+            int category = Character.getType(cp);
+            if (Character.isISOControl(cp) || category == Character.FORMAT || category == Character.SURROGATE
+                    || category == Character.LINE_SEPARATOR || category == Character.PARAGRAPH_SEPARATOR) return false;
+            offset += Character.charCount(cp);
+        }
+        return true;
     }
 }

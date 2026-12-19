@@ -217,24 +217,31 @@ shell. The command starts in the remote user's default environment,
 independently of the open terminal, and must satisfy the same command gate and
 4,096-code-point boundary as other commands.
 
-Call `shell_request_input` with the returned `processHandle`. Google sign-in
-links are detected automatically. Open the interaction page, check the SSH
-destination, full command and link origin, then enter the value there. The
-complete command must fit the approval form. Use a short script path for longer commands. The
-remote command receives the one line and can use it as intended. Only approve
-input for a host, account and command you trust; this is a user decision, not
-a credential or command-validation boundary.
+Read the prompt with `shell_process_read`. Pass any sign-in URL and instructions in `displayFields` to `shell_request_input` with the returned `processHandle`. Show the user only the returned link to the
+interaction page. It shows the SSH destination and full command. Check both
+before entering the value; the complete command is never truncated. The remote
+command receives the one line and can use it as intended. Only approve input
+for a host, account and command you trust.
+
+The request can supply a legacy `description` and `links`, or a single
+`displayFields` array. A text field has `{"type":"text","value":"..."}` and a
+link field has `{"type":"link","label":"...","url":"..."}`. Do not combine
+`displayFields` with `description` or `links`; ambiguous requests are rejected.
+Text fields become the existing prompt description and link fields become
+prompt actions, with at most eight fields and three links. All display content
+must be printable. Links must use HTTPS, have an ASCII DNS hostname, contain
+no user information, explicit port or fragment, and match any configured host allowlist. Use a slash before a query string.
 
 The response is one masked line of up to 512 characters. Choose `eol` from
 `LF` (default), `CR`, `CRLF` or `NONE`. The request lasts 5–300 seconds
 (`timeoutSeconds`, default 300), capped by the server interaction timeout.
-Poll `ssh_auth_status` using the request ID. After `delivered`, check
+Poll `ssh_auth_status` using the request ID. After `delivered`, drain `shell_process_read` and check
 `shell_process_status` for the command exit code. The server activates output
 protection before writing to stdin:
 
 - `MAVERICK_INPUT_OUTPUT=redact` (the default) performs exact literal
-  redaction independently on stdout and stderr, including split or repeated
-  echoes, before output is merged, retained, or returned by polling.
+  redaction across stdout and stderr, including chunk-split or repeated
+  echoes, before output is retained or returned by polling.
 - `MAVERICK_INPUT_OUTPUT=suppress` withholds both output streams after
   submission. The alias `strict` has the same effect, and an unknown
   value fails closed to suppression.
@@ -251,20 +258,20 @@ dedicated channel. Ordinary terminals cannot receive secure responses.
   permits any otherwise authorized, display-safe single-line command.
   The process starts first. Delivering input requires a separate user approval.
 - `restricted` permits the exact existing `MAVERICK_INPUT_COMMANDS` entries
-  plus `gcloud auth login --no-launch-browser` and
-  `~/google-cloud-sdk/bin/gcloud auth login --no-launch-browser`.
+  and nothing else. An absent restriction permits normal user-approved flow;
+  a present but empty command list denies every command. Commands are matched
+  exactly, one per line.
 - `disabled` permits no secure-input commands.
 
 If `MAVERICK_INPUT_COMMANDS` is present and `MAVERICK_INPUT_POLICY` is absent,
-the legacy list implies `restricted`. An explicit policy takes precedence.
-Invalid policy values fail closed. Command entries are one exact command per
-line; the existing command policy still applies in every mode.
+the list implies `restricted`. An explicit policy takes precedence. Invalid
+policy values fail closed. The existing command gate applies in every mode.
 
-For Google Cloud, use an exact command above. Google login links retain the
-existing HTTPS, host, path and observed-URL checks. Administrators can permit
-additional HTTPS hostnames for non-Google commands in
-`MAVERICK_INPUT_LINK_HOSTS`, one entry per line. Optional `links` entries
-contain a `label` and a `url` printed by the process.
+`MAVERICK_INPUT_LINK_HOSTS` is an optional case-insensitive hostname allowlist,
+one DNS hostname per line. If it is absent, any otherwise valid HTTPS DNS
+hostname is accepted. If it is present but empty, no links are accepted. URLs
+are caller-supplied display content; they are not discovered from or validated
+against process output.
 
 Secure input is for a trusted executable which reads one value from stdin. Do
 not approve command interpreters, package-manager hooks, downloaded or

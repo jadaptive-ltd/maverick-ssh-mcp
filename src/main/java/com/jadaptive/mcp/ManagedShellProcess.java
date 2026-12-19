@@ -38,7 +38,6 @@ final class ManagedShellProcess {
     private boolean delivered;
     private boolean suppress;
     private ShellInput.OutputPolicy inputOutputPolicy;
-    private final StringBuilder transcript = new StringBuilder();
     private StreamOutput stdoutFilter;
     private StreamOutput stderrFilter;
     private StreamOutput mergedFilter;
@@ -104,15 +103,9 @@ final class ManagedShellProcess {
         } catch (IOException failure) { finish("failed", null); }
     }
 
-    synchronized ShellInput specification(Map<String,Object> args) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (acceptsSecureInput() && ShellInput.google(command)
-                && !ShellInput.googleLinkReady(transcript.toString())) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) throw new IllegalStateException("Waiting for Google sign-in URL");
-            TimeUnit.NANOSECONDS.timedWait(this, remaining);
-        }
-        return ShellInput.parse(args, command, transcript.toString());
+    synchronized ShellInput specification(Map<String,Object> args) {
+        if (!acceptsSecureInput()) throw new IllegalStateException("No available secure input channel");
+        return ShellInput.parse(args, command);
     }
 
     synchronized void reserveInput(SshAuthenticationBroker.Request request) {
@@ -304,9 +297,6 @@ final class ManagedShellProcess {
         if (ended != 0) return;
         if (dedicated != null) {
             if (suppress) return;
-            transcript.append(data);
-            notifyAll();
-            if (transcript.length() > OUTPUT_LIMIT) transcript.delete(0, transcript.length() - OUTPUT_LIMIT);
         }
         int overflow = output.length() + data.length() - OUTPUT_LIMIT;
         if (overflow > 0) {
@@ -318,9 +308,9 @@ final class ManagedShellProcess {
 
     synchronized void finish(String result, Integer code) {
         if (ended != 0) return;
+        if (mergedFilter != null) mergedFilter.end();
         state = result;
         exitCode = code;
-        if (mergedFilter != null) mergedFilter.end();
         ended = System.nanoTime();
         process = null;
         if (dedicated != null) {
@@ -328,7 +318,6 @@ final class ManagedShellProcess {
             dedicated = null;
             var pending = input;
             input = null;
-            transcript.setLength(0);
             if (stdoutFilter != null) stdoutFilter.clear();
             if (stderrFilter != null) stderrFilter.clear();
             stdoutFilter = null;
