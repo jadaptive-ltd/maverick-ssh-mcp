@@ -1,6 +1,7 @@
 package com.jadaptive.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -297,6 +298,85 @@ class LocalSshAuthenticationTest {
             while (terminal.get() < 2 && System.nanoTime() < deadline) Thread.sleep(10);
             assertEquals(2, terminal.get());
         }
+    }
+
+    @Test
+    @Timeout(10)
+    void retainsTypedTerminalReasonsWithoutChangingRepeatedPendingPolls() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
+            var trusted = broker.start("origin", "trusted.example", 22, "tester", interaction -> {
+                interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
+                throw new java.io.IOException("private trusted failure");
+            });
+            assertEquals("authentication_required", trusted.initial().get("status"));
+            String trustedChallenge = trusted.interactiveChallenge().challengeId();
+            for (int poll = 0; poll < 3; poll++) {
+                Thread.sleep(100);
+                assertEquals("authentication_required", trusted.publicStatus().get("status"));
+                assertFalse(trusted.publicStatus().containsKey("failureReason"));
+                assertEquals(trustedChallenge, trusted.interactiveChallenge().challengeId());
+            }
+            assertTrue(trusted.answer(trustedChallenge, List.of("trust")));
+            assertEquals("failed", AuthenticationWait.ready(trusted).get("status"));
+            assertEquals("connection_failed", trusted.publicStatus().get("failureReason"));
+            assertEquals("connection_failed", broker.providerRequests().terminalReason(trusted.id));
+            assertFalse(trusted.publicStatus().toString().contains("private trusted failure"));
+
+            var rejected = broker.start("origin", "rejected.example", 22, "tester", interaction -> {
+                interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
+                throw new java.io.IOException("private rejected failure");
+            });
+            assertEquals("authentication_required", rejected.initial().get("status"));
+            assertTrue(rejected.answer(rejected.interactiveChallenge().challengeId(), List.of("reject")));
+            assertEquals("failed", AuthenticationWait.ready(rejected).get("status"));
+            assertEquals("rejected", rejected.publicStatus().get("failureReason"));
+
+            var timeout = broker.start("origin", "timeout.example", 22, "tester",
+                    interaction -> { throw new java.util.concurrent.TimeoutException("private timeout"); });
+            assertEquals("failed", AuthenticationWait.ready(timeout).get("status"));
+            assertEquals("connection_timeout", timeout.publicStatus().get("failureReason"));
+
+            var authenticatedTransport = broker.start("origin", "auth.example", 22, "tester", interaction -> {
+                interaction.connection(null);
+                throw new java.io.IOException("private authentication failure");
+            });
+            assertEquals("failed", AuthenticationWait.ready(authenticatedTransport).get("status"));
+            assertEquals("authentication_failed", authenticatedTransport.publicStatus().get("failureReason"));
+
+            var outstanding = broker.start("origin", "cancel.example", 22, "tester", interaction -> {
+                interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
+                throw new AssertionError("cancelled interaction released");
+            });
+            assertEquals("authentication_required", outstanding.initial().get("status"));
+            assertTrue(broker.providerRequests().cancel(outstanding.id));
+            assertEquals("cancelled", outstanding.publicStatus().get("status"));
+            assertEquals("cancelled", outstanding.publicStatus().get("failureReason"));
+        }
+
+        try (var shortLived = new SshAuthenticationBroker(Duration.ofSeconds(1))) {
+            var expired = shortLived.start("origin", "expired.example", 22, "tester", interaction -> {
+                interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
+                throw new AssertionError("expired interaction released");
+            });
+            assertEquals("authentication_required", expired.initial().get("status"));
+            long deadline = System.nanoTime() + Duration.ofSeconds(4).toNanos();
+            while ("authentication_required".equals(expired.publicStatus().get("status"))
+                    && System.nanoTime() < deadline) {
+                Thread.sleep(100);
+            }
+            assertEquals("expired", expired.publicStatus().get("status"));
+            assertEquals("expired", expired.publicStatus().get("failureReason"));
+        }
+    }
+
+    @Test
+    void terminalTraceIsTheTruncatedUtf8Sha256() {
+        String requestId = "8f7b2c31-4c50-4e77-9815-123456789abc";
+        byte[] digest = assertDoesNotThrow(() -> java.security.MessageDigest.getInstance("SHA-256")
+                .digest(requestId.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String expected = java.util.HexFormat.of().formatHex(digest).substring(0, 16);
+        assertEquals(expected, SshAuthenticationBroker.trace(requestId));
+        assertTrue(SshAuthenticationBroker.trace(requestId).matches("[0-9a-f]{16}"));
     }
 
     @Test

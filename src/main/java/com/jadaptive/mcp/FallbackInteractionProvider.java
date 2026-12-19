@@ -66,6 +66,10 @@ final class FallbackInteractionProvider implements InteractionProvider {
             public boolean cancel(String id) {
                 return find(id).isPresent() && requests.cancel(id);
             }
+
+            public String terminalReason(String id) {
+                return find(id).isPresent() ? requests.terminalReason(id) : "";
+            }
         };
     }
 

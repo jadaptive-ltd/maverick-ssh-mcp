@@ -37,6 +37,7 @@ public interface InteractionProvider {
         Optional<Challenge> find(String requestId);
         boolean respond(String requestId, String challengeId, Map<String, String> values, Retention retention);
         boolean cancel(String requestId);
+        default String terminalReason(String requestId) { return ""; }
     }
 
     enum Retention { ONCE, SESSION, SAVED }

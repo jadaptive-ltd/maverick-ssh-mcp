@@ -156,7 +156,9 @@ For Docker, run the companion inside the same container:
 docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 ```
 
-Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Only after `authenticated` should the client call `ssh_auth_complete` once. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Terminal `failed`, `cancelled`, and `expired` statuses include a safe `failureReason`: `connection_failed`, `connection_timeout`, `authentication_failed`, `rejected`, `cancelled`, `expired`, or `failed`. Only after `authenticated` should the client call `ssh_auth_complete` once. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+
+Operational authentication failure logs contain only the terminal reason and a `trace` formed from the first 16 lowercase hexadecimal characters of SHA-256 over the UTF-8 request ID. They do not contain the request ID, approval link, payload, exception, or secret, allowing services to correlate the failure without exposing request data.
 
 ![Local browser prompt to verify and save a new SSH host key](docs/images/browser-host-key-verification.png)
 

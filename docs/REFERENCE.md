@@ -39,6 +39,14 @@ For standalone Java or native execution use `maverick-ssh-mcp auth`; packaged DE
 
 Requests expire after 300 seconds by default. Set `MAVERICK_AUTH_TIMEOUT_SECONDS` to change that lifetime.
 
+The status API preserves its existing terminal states. `failed`, `cancelled`, and
+`expired` responses also include `failureReason`, using one of
+`connection_failed`, `connection_timeout`, `authentication_failed`, `rejected`,
+`cancelled`, `expired`, or `failed`. A log entry is emitted once when a request
+reaches a failed terminal state. Its `trace` is the first 16 lowercase hex
+characters of SHA-256 over the UTF-8 request ID; raw IDs, links, payloads,
+exception data, and secrets are never logged.
+
 `Use once` is the default for a password or key passphrase. Session retention lasts until the server exits. Optional secure saves depend on a working Jadaptive HSM provider.
 
 | Provider | Configuration |

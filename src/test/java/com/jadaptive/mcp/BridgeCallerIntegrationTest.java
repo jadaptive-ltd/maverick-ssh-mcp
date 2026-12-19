@@ -209,6 +209,7 @@ class BridgeCallerIntegrationTest {
                     Map.of("field-0", "reject"), InteractionProvider.Retention.ONCE));
             assertEquals("failed", AuthenticationWait.ready(() -> ok("ssh_auth_status", rejectedRequest))
                     .get("status"));
+            assertEquals("rejected", ok("ssh_auth_status", rejectedRequest).get("failureReason"));
             awaitAudits(audits, "ssh_connect", 1);
             assertEquals(1, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
             var hostRejected = audits.stream().filter(event -> "ssh_host_key".equals(event.event()))
@@ -228,6 +229,13 @@ class BridgeCallerIntegrationTest {
                     AuthenticationWait.ready(() -> ok("ssh_auth_status", trustedRequest))
                             .get("authenticationMethod"));
             var trust = approvals.find(trustedId).orElseThrow();
+            for (int poll = 0; poll < 3; poll++) {
+                var pending = ok("ssh_auth_status", trustedRequest);
+                assertEquals("host-key-new", pending.get("authenticationMethod"), pending::toString);
+                assertFalse(pending.containsKey("failureReason"), pending::toString);
+                assertEquals(trust.challengeId(), approvals.find(trustedId).orElseThrow().challengeId());
+                if (poll < 2) Thread.sleep(150);
+            }
             assertTrue(approvals.respond(trustedId, trust.challengeId(),
                     Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
             assertEquals("password",

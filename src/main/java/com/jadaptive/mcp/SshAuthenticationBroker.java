@@ -1,12 +1,18 @@
 package com.jadaptive.mcp;
 
 import com.sshtools.client.SshClient;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.nio.channels.InterruptedByTimeoutException;
 import java.util.concurrent.*;
 
 final class SshAuthenticationBroker implements AutoCloseable {
@@ -84,6 +90,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 request.fail("cancelled");
                 return true;
             }
+
+            public String terminalReason(String id) {
+                var request = local(id);
+                return request == null ? "" : request.terminalReason();
+            }
         };
     }
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
@@ -149,7 +160,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             try {
                 request.finish(attempt.connect(request));
             } catch (Exception exception) {
-                request.fail("failed");
+                request.failAttempt(exception);
             } finally {
                 slots.release();
             }
@@ -293,6 +304,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private InteractionProvider.InputPrompt input;
         private Instant deadline = Instant.now().plus(lifetime);
         private String status = "processing";
+        private String failureReason = "";
         private String fingerprint = "";
         private String presentedFingerprint = "";
         private String method = "";
@@ -302,6 +314,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private CompletableFuture<List<String>> response;
         private SshClient client;
         private com.sshtools.common.ssh.SshConnection transport;
+        private boolean transportEstablished;
         private String handle;
         private char[] rememberCandidate;
         private boolean saveCandidate;
@@ -311,6 +324,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private CredentialContext candidateContext;
         private boolean passwordRequested;
         private ConnectionAudit connectionAudit;
+        private boolean hostKeyRejected;
+        private final String trace = trace(id);
 
         private CredentialContext credentialContext() {
             return new CredentialContext(host, port, username, fingerprint, "");
@@ -345,9 +360,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
             boolean inactive;
             synchronized (this) {
                 transport = connection;
+                transportEstablished = true;
                 inactive = !"processing".equals(status) && !awaiting();
             }
-            if (inactive) connection.disconnect("Authentication request is inactive");
+            if (inactive && connection != null) connection.disconnect("Authentication request is inactive");
         }
 
         @Override
@@ -465,6 +481,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     hostKeyAudit = connectionAudit;
                     hostKeyAccepted = !"reject".equals(values.getFirst());
                     hostKeyFingerprint = presentedFingerprint;
+                    hostKeyRejected = !hostKeyAccepted;
                 }
                 status = "processing";
                 if (hostKeyAudit != null) {
@@ -525,6 +542,9 @@ final class SshAuthenticationBroker implements AutoCloseable {
             var values = new LinkedHashMap<String, Object>();
             values.put("status", awaiting() ? (rounds == 1 ? "authentication_required" : status) : status);
             if (input != null) values.put("delivered", "delivered".equals(status));
+            if (Set.of("failed", "cancelled", "expired").contains(status)) {
+                values.put("failureReason", failureReason);
+            }
             values.put("requestId", id);
             values.put("host", host);
             values.put("port", port);
@@ -647,20 +667,33 @@ final class SshAuthenticationBroker implements AutoCloseable {
             }
             if (reject) {
                 closeClient(connected);
-                fail("failed");
+                failAttempt(null);
             }
         }
 
         void fail(String state) {
+            fail(state, null, false);
+        }
+
+        void failAttempt(Throwable failure) {
+            fail("failed", failure, true);
+        }
+
+        private void fail(String state, Throwable failure, boolean sshAttempt) {
             CompletableFuture<List<String>> responseToCancel;
             Runnable abortAction;
             SshClient clientToClose;
             com.sshtools.common.ssh.SshConnection transportToClose;
             ConnectionAudit failedAudit;
+            String reason;
+            String failureTrace;
             synchronized (this) {
                 if (handle != null || shellResult != null
                         || !"processing".equals(status) && !"authenticated".equals(status) && !awaiting()) return;
                 status = state;
+                failureReason = reason = sshAttempt ? reasonFor(failure) : state.equals("cancelled")
+                        ? "cancelled" : state.equals("expired") ? "expired" : "failed";
+                failureTrace = trace;
                 shellCompletion = null;
                 clearCandidate();
                 responseToCancel = response;
@@ -673,6 +706,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 connectionAudit = null;
                 notifyAll();
             }
+            System.getLogger(SshAuthenticationBroker.class.getName()).log(System.Logger.Level.WARNING,
+                    "SSH authentication terminal trace=" + failureTrace + " reason=" + reason);
             if (responseToCancel != null) responseToCancel.cancel(true);
             if (abortAction != null) abortAction.run();
             if (transportToClose != null && transportToClose.isConnected()) {
@@ -687,6 +722,17 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 }
             }
         }
+
+        synchronized String terminalReason() {
+            return failureReason;
+        }
+
+        private String reasonFor(Throwable failure) {
+            if (hostKeyRejected) return "rejected";
+            if (isTimeout(failure)) return "connection_timeout";
+            return transportEstablished ? "authentication_failed" : "connection_failed";
+        }
+
         private void clearCandidate() {
             if (rememberCandidate != null) java.util.Arrays.fill(rememberCandidate, '\0');
             rememberCandidate = null;
@@ -717,6 +763,26 @@ final class SshAuthenticationBroker implements AutoCloseable {
     private static String safePrompt(String prompt) {
         String safe = prompt.replaceAll("[\\p{Cntrl}\\p{Cf}]", " ");
         return safe.substring(0, Math.min(safe.length(), 256));
+    }
+
+    static String trace(String requestId) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(requestId.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 unavailable");
+        }
+    }
+
+    private static boolean isTimeout(Throwable failure) {
+        for (int depth = 0; failure != null && depth < 32; depth++, failure = failure.getCause()) {
+            if (failure instanceof TimeoutException || failure instanceof SocketTimeoutException
+                    || failure instanceof HttpTimeoutException || failure instanceof InterruptedByTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void closeClient(SshClient client) {
