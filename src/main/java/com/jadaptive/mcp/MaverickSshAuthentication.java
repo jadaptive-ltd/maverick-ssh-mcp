@@ -150,6 +150,9 @@ final class MaverickSshAuthentication {
                             interaction.credentialResult(accepted);
                         }
                     }
+                    if (credential.attempted && "ssh-teams".equals(authentication.method()) && accepted) {
+                        SshServerAccess.markSshTeams(client);
+                    }
                 }
             }
             return client;

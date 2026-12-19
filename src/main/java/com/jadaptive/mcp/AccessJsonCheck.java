@@ -31,6 +31,11 @@ final class AccessJsonCheck {
             String grant = (String) account.get("id");
             require(grant.matches("[0-9a-f-]{36}") && "build".equals(account.get("alias"))
                     && Boolean.TRUE.equals(account.get("hasCredentials")), "account shape");
+            var admin = servers.listForAdmin().getFirst();
+            require(Boolean.TRUE.equals(admin.get("hasPassword"))
+                    && Boolean.FALSE.equals(admin.get("hasPrivateKey"))
+                    && Boolean.TRUE.equals(admin.get("hasPassphrase")), "account credential metadata");
+            require(!mapper.writeValueAsString(admin).contains("synthetic-"), "admin secrets omitted");
 
             var reopenedServers = new SshServerAccess(new FileLocalAccessStore(root.resolve("access")));
             var target = reopenedServers.authorize("BUILD", 2222, "fixture", java.util.Set.of(grant));
@@ -41,17 +46,41 @@ final class AccessJsonCheck {
             require(!persisted.contains("synthetic-password") && !persisted.contains("synthetic-passphrase")
                     && mapper.readTree(persisted).isArray(), "encrypted account representation");
 
+            reopenedServers.update(mapper.readTree("""
+                    {"id":"GRANT","alias":"Builds","password":" "}
+                    """.replace("GRANT", grant)));
+            require(grant.equals(reopenedServers.list().getFirst().get("id"))
+                    && "synthetic-password".equals(reopenedServers.authorize("builds", 2222, "fixture").password()),
+                    "credential-preserving account update");
+            String beforeFailedUpdate = store.read(LocalAccessStore.Section.SSH_SERVERS);
+            expectIllegalArgument(() -> reopenedServers.update(mapper.readTree("""
+                    {"id":"GRANT","clearPassword":true,"password":"conflict"}
+                    """.replace("GRANT", grant))), "conflicting credential update");
+            require(beforeFailedUpdate.equals(store.read(LocalAccessStore.Section.SSH_SERVERS)),
+                    "failed update preservation");
+
+            reopenedServers.update(mapper.readTree("""
+                    {"id":"GRANT","host":"new.example.invalid","username":"rotated"}
+                    """.replace("GRANT", grant)));
+            String rotatedGrant = (String) reopenedServers.list().getFirst().get("id");
+            require(!grant.equals(rotatedGrant), "identity edit grant rotation");
+            var rotatedTarget = reopenedServers.authorize("builds", 2222, "rotated");
+            require(rotatedTarget.password() == null && rotatedTarget.privateKey() == null
+                    && rotatedTarget.passphrase() == null, "identity edit credential discard");
+            expectPermissionDenied(() -> reopenedServers.authorize("builds", 2222, "rotated",
+                    java.util.Set.of(grant)), "old grant rejected");
+
             var tokens = new DirectMcpTokens(store, reopenedServers);
             String secret = tokens.create(mapper.readTree("""
                     {"name":"CI fixture","days":30,"grants":["GRANT"]}
-                    """.replace("GRANT", grant)));
+                    """.replace("GRANT", rotatedGrant)));
             var summary = mapper.readTree(LocalAccessCommand.tokenSummary(mapper, reopenedServers, tokens));
-            require("fixture@build".equals(summary.at("/0/allowedAccounts/0").asText()), "CLI grants");
+            require("rotated@builds".equals(summary.at("/0/allowedAccounts/0").asText()), "CLI grants");
             var access = tokens.authenticate(secret);
-            require(access != null && java.util.Set.of(grant).equals(tokens.list().getFirst().get("grants")),
+            require(access != null && java.util.Set.of(rotatedGrant).equals(tokens.list().getFirst().get("grants")),
                     "token authentication");
-            require("ssh.example.invalid".equals(
-                    access.gate().authorize("build", 2222, "fixture").host()), "token grant gate");
+            require("new.example.invalid".equals(
+                    access.gate().authorize("builds", 2222, "rotated").host()), "token grant gate");
             require(tokens.authenticate("jcb_local_invalid") == null, "invalid token");
             var reopenedTokens = new DirectMcpTokens(
                     new FileLocalAccessStore(root.resolve("access")), reopenedServers);
@@ -69,6 +98,10 @@ final class AccessJsonCheck {
             var legacyRow = new SshServerAccess(legacyStore).list().getFirst();
             require(((String) legacyRow.get("id")).matches("[0-9a-f-]{36}")
                     && Boolean.FALSE.equals(legacyRow.get("hasCredentials")), "legacy account");
+            var legacyAdmin = new SshServerAccess(legacyStore).listForAdmin().getFirst();
+            require(Boolean.FALSE.equals(legacyAdmin.get("hasPassword"))
+                    && Boolean.FALSE.equals(legacyAdmin.get("hasPrivateKey"))
+                    && Boolean.FALSE.equals(legacyAdmin.get("hasPassphrase")), "legacy credential metadata");
 
             String tokenState = """
                     [{"id":"fixture","name":"nullable","hash":"hash","expiresAt":"2099-01-01T00:00:00Z",
@@ -120,6 +153,24 @@ final class AccessJsonCheck {
         try {
             operation.run();
         } catch (IllegalStateException expected) {
+            return;
+        }
+        throw new IllegalStateException("JSON check should have failed: " + section);
+    }
+
+    private static void expectIllegalArgument(IoOperation operation, String section) throws Exception {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new IllegalStateException("JSON check should have failed: " + section);
+    }
+
+    private static void expectPermissionDenied(IoOperation operation, String section) throws Exception {
+        try {
+            operation.run();
+        } catch (ToolPermissionDenied expected) {
             return;
         }
         throw new IllegalStateException("JSON check should have failed: " + section);
