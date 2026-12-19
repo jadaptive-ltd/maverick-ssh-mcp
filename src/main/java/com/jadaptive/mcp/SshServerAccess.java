@@ -278,13 +278,25 @@ public final class SshServerAccess implements SshConnectionGate {
         SshDestinationPolicy selected = policy.get();
         if (selected == SshDestinationPolicy.OPEN) {
             int endpointPort = port == null ? 22 : port;
-            // Open allows raw destinations. A direct token needs an explicit grant
-            // to use stored credentials, even when the destination is unrestricted.
+            // A saved literal account takes precedence over a conflicting alias.
+            // Resolve before checking grants so every caller gets the same destination.
+            JsonNode named = null;
             for (JsonNode entry : entries()) {
-                if ((grants == null || grants.contains(grantId(entry)))
-                        && sameIdentity(entry, alias, endpointPort, username)) {
-                    return target(alias, endpointPort, entry);
+                if (sameIdentity(entry, alias, endpointPort, username)) {
+                    return openTarget(alias, endpointPort, entry, grants);
                 }
+                if (entry.path("alias").asText().equalsIgnoreCase(alias)
+                        && entry.path("username").asText().equals(username)) named = entry;
+            }
+            if (named != null) {
+                String host = named.path("host").asText();
+                int configuredPort = named.path("port").asInt();
+                if (port == null || port == configuredPort) {
+                    return openTarget(host, configuredPort, named, grants);
+                }
+                // Auto-discovery can use the hostname itself as the alias.
+                if (!normalizedHost(host).equals(normalizedHost(alias)))
+                    throw new ToolPermissionDenied("Port does not match the saved SSH alias.");
             }
             return target(alias, endpointPort, null);
         }
@@ -332,6 +344,12 @@ public final class SshServerAccess implements SshConnectionGate {
         if ("localhost".equals(normalized)) return "127.0.0.1";
         if (normalized.matches("(?:0{1,4}:){7}0*1")) return "::1";
         return normalized;
+    }
+
+    private Target openTarget(String host, int port, JsonNode entry, java.util.Set<String> grants)
+            throws ToolPermissionDenied {
+        boolean granted = grants == null || grants.contains(grantId(entry));
+        return target(host, port, granted ? entry : null);
     }
 
     private Target target(String host, int port, JsonNode entry) throws ToolPermissionDenied {

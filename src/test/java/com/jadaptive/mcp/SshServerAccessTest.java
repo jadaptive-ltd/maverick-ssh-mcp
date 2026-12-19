@@ -195,14 +195,20 @@ class SshServerAccessTest {
     }
 
     @Test
-    void openPolicyUsesRawHostsAndOnlyProvidesCredentialsForMatchingAccounts() throws Exception {
+    void openPolicyResolvesAliasesWithoutChangingRawHostPrecedence() throws Exception {
         var state = new FileLocalAccessStore(directory.resolve("open"));
         var configured = new SshServerAccess(state);
         configured.add(mapper.readTree("""
                 {"alias":"friendly-name","host":"ssh.example.test.","port":2222,
                  "username":"runner","password":"saved-secret"}
                 """));
-        String grant = (String) configured.list().getFirst().get("id");
+        configured.add(mapper.readTree("""
+                {"alias":"ssh.example.test","host":"collision.example.test","port":2222,
+                 "username":"runner","password":"collision-secret"}
+                """));
+        String grant = (String) configured.list().stream()
+                .filter(account -> "friendly-name".equals(account.get("alias")))
+                .findFirst().orElseThrow().get("id");
         var checked = new AtomicReference<String>();
         var access = new SshServerAccess(state, () -> SshDestinationPolicy.OPEN, new SshServerAccess.Inventory() {
             @Override
@@ -219,18 +225,36 @@ class SshServerAccessTest {
             public void authenticated(String host, int port, com.sshtools.client.SshClient client) {}
         });
 
-        var trusted = access.authorize("SSH.EXAMPLE.TEST", 2222, "runner");
-        assertEquals("SSH.EXAMPLE.TEST", trusted.host());
+        var trusted = access.authorize("FRIENDLY-NAME", null, "runner");
+        assertEquals("ssh.example.test.", trusted.host());
+        assertEquals(2222, trusted.port());
         assertEquals("saved-secret", trusted.password());
+        assertEquals("ssh.example.test.:2222:runner", checked.get());
+
+        var granted = access.authorize("Friendly-Name", null, "runner", Set.of(grant));
+        assertEquals("ssh.example.test.", granted.host());
+        assertEquals(2222, granted.port());
+        assertEquals("saved-secret", granted.password());
+        assertEquals("ssh.example.test.:2222:runner", checked.get());
+
+        var ungranted = access.authorize("friendly-name", null, "runner", Set.of("different"));
+        assertEquals("ssh.example.test.", ungranted.host());
+        assertEquals(2222, ungranted.port());
+        assertNull(ungranted.password());
+        assertEquals("ssh.example.test.:2222:runner", checked.get());
+        assertThrows(ToolPermissionDenied.class,
+                () -> access.authorize("friendly-name", 22, "runner"));
+
+        var raw = access.authorize("SSH.EXAMPLE.TEST", 2222, "runner");
+        assertEquals("SSH.EXAMPLE.TEST", raw.host());
+        assertEquals("saved-secret", raw.password());
         assertEquals("SSH.EXAMPLE.TEST:2222:runner", checked.get());
 
-        var granted = access.authorize("ssh.example.test", 2222, "runner", Set.of(grant));
-        assertEquals("ssh.example.test", granted.host());
-        assertEquals("saved-secret", granted.password());
-        assertNull(access.authorize("ssh.example.test", 2222, "runner", Set.of("different")).password());
-        assertNull(access.authorize("ssh.example.test", 2222, "runner", Set.of()).password());
-        assertNull(access.authorize("friendly-name", 2222, "runner", Set.of(grant)).password());
-        assertThrows(ToolPermissionDenied.class, () -> access.authorize("other.example.test", 22, ""));
+        var unknown = access.authorize("unknown.example.test", null, "other");
+        assertEquals("unknown.example.test", unknown.host());
+        assertEquals(22, unknown.port());
+        assertNull(unknown.password());
+        assertEquals("unknown.example.test:22:other", checked.get());
     }
 
     @Test

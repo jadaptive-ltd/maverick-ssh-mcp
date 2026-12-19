@@ -295,7 +295,10 @@ To get started, follow the [Docker appliance installation instructions](https://
 
 ## SSH destination policy
 
-The default is **Open**. The client supplies the SSH host, port, and username.
+The default is **Open**. Supply a hostname, IP address or saved alias and the
+exact SSH username. Omit the port to use the configured alias port or 22 for
+a raw host. A matching saved host, port and username take precedence over a
+conflicting alias. Direct tokens need an account grant to use stored credentials.
 Choose **Strict** to require a configured server alias and account, or
 **Localhost** to allow only configured SSH accounts on loopback. With Docker,
 loopback is inside the container.
