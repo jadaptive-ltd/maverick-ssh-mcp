@@ -203,7 +203,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
             html.append("</tbody></table><button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
         }
         var heading = request.input() != null ? escape(request.input().title()) : !choices.isEmpty() ? "Host Key Verification"
-                : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "SSH Authentication";
+                : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "Authentication required";
         page(tx, Status.OK, html.append("</form>").toString(), false, heading);
     }
 

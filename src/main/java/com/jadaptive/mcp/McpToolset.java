@@ -24,6 +24,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -2261,10 +2262,23 @@ final class McpToolset {
             }
         }
         connection.getDisconnectFuture().addFutureListener(future -> {
+            Instant disconnectedAt = Instant.now();
+            String context = "";
             try {
-                if (audit instanceof SshToolAudit.Listener listener) listener.disconnected(metrics);
-                audit.accept(new SshToolAudit(java.time.Instant.now(), opened.source(), opened.sourceIp(),
-                        opened.transport(), "ssh_disconnected", "", opened.target(),
+                context = SshAuditMetadata.disconnection(metrics, disconnectedAt);
+            } catch (RuntimeException ignored) {
+                // Keep disconnect completion independent of transport metric reporting.
+            }
+            if (audit instanceof SshToolAudit.Listener listener) {
+                try {
+                    listener.disconnected(metrics);
+                } catch (RuntimeException ignored) {
+                    // Keep disconnect completion independent of listener cleanup.
+                }
+            }
+            try {
+                audit.accept(new SshToolAudit(disconnectedAt, opened.source(), opened.sourceIp(),
+                        opened.transport(), "ssh_disconnected", context, opened.target(),
                         future.isSuccess() ? "Success" : "Failed", null));
             } catch (RuntimeException ignored) {
                 // Keep disconnect completion independent of audit reporting.

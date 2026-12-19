@@ -76,6 +76,7 @@ class LocalBrowserInteractionTest {
             assertEquals(uri.getPath(), response.headers().firstValue("Location").orElseThrow());
             assertEquals("trust", requests.accepted);
             assertEquals(409, post(client, uri, origin, body).statusCode());
+            assertTrue(get(client, uri).body().contains("<h1>Authentication required</h1>"));
             assertTrue(get(client, uri).body().contains("type=\"password\""));
             assertEquals(303, post(client, uri, origin, "challenge=second&field-0=test%2Bpassword").statusCode());
             assertEquals("test+password", requests.accepted);

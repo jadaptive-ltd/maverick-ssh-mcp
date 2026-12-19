@@ -154,6 +154,7 @@ class BridgeCallerIntegrationTest {
             assertEquals(opened.sourceIp(), disconnected.sourceIp());
             assertEquals(opened.transport(), disconnected.transport());
             assertEquals(opened.target(), disconnected.target());
+            assertDisconnectContext(disconnected.context());
             assertEquals(0, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
             assertTrue(audits.stream().filter(event -> "ssh_connect".equals(event.event()))
                     .allMatch(event -> "Success".equals(event.status()) || "Failed".equals(event.status())));
@@ -354,12 +355,20 @@ class BridgeCallerIntegrationTest {
 
     private static void assertConnectionContext(String context) {
         var lines = context.lines().toList();
-        assertEquals(4, lines.size(), context);
-        assertTrue(lines.get(0).matches("KEX: [A-Za-z0-9@._+:\\-]+"), context);
-        assertTrue(lines.get(1).matches("Host key: [A-Za-z0-9@._+:\\-]+"), context);
-        assertTrue(lines.get(2).matches(
-                "Client -> Server: cipher=[^ ]+ mac=[^ ]+ compression=[^ ]+"), context);
-        assertTrue(lines.get(3).matches(
-                "Server -> Client: cipher=[^ ]+ mac=[^ ]+ compression=[^ ]+"), context);
+        assertEquals(6, lines.size(), context);
+        assertTrue(lines.get(0).matches("identifier: [^\\r\\n]+"), context);
+        assertTrue(lines.get(1).matches("security: (NONE|WEAK|STRONG|PARANOID)"), context);
+        assertTrue(lines.get(2).matches("algorithm: [A-Za-z0-9@._+:\\-]+"), context);
+        assertTrue(lines.get(3).matches("host key algorithm: [A-Za-z0-9@._+:\\-]+"), context);
+        assertTrue(lines.get(4).matches(
+                "server->client cipher: [^ ]+ MAC: [^ ]+ compression: [^ ]+"), context);
+        assertTrue(lines.get(5).matches(
+                "client->server cipher: [^ ]+ MAC: [^ ]+ compression: [^ ]+"), context);
+    }
+
+    private static void assertDisconnectContext(String context) {
+        assertTrue(context.matches(
+                "input bytes: \\d+\\noutput bytes: \\d+\\nconnected for: [\\d.]+ seconds?"),
+                context);
     }
 }

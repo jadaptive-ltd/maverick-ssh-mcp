@@ -188,12 +188,13 @@ class McpToolsetSshConnectGateTest {
                 assertEquals("Success", opened.status());
                 assertEquals("coder@fixture:22", opened.target());
                 assertEquals("Direct", opened.transport());
-                assertTrue(opened.context().startsWith("KEX: "));
-                assertTrue(opened.context().contains("\nHost key: "));
-                assertTrue(opened.context().contains(
-                        "\nClient -> Server: cipher="));
-                assertTrue(opened.context().contains(
-                        "\nServer -> Client: cipher="));
+                assertTrue(opened.context().startsWith("identifier: SSH-2.0-"));
+                assertEquals(6, opened.context().lines().count());
+                assertTrue(opened.context().lines().toList().get(1).matches("security: (NONE|WEAK|STRONG|PARANOID)"), opened.context());
+                assertTrue(opened.context().lines().toList().get(2).startsWith("algorithm: "));
+                assertTrue(opened.context().lines().toList().get(3).startsWith("host key algorithm: "));
+                assertTrue(opened.context().lines().toList().get(4).startsWith("server->client cipher: "));
+                assertTrue(opened.context().lines().toList().get(5).startsWith("client->server cipher: "));
                 var authentication = events.stream()
                         .filter(event -> "ssh_authentication".equals(event.event()))
                         .filter(event -> "method password".equals(event.context()))
@@ -222,6 +223,10 @@ class McpToolsetSshConnectGateTest {
             assertEquals(4, lifecycle.get());
             assertEquals(2, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
             assertEquals(2, events.stream().filter(event -> "ssh_disconnected".equals(event.event())).count());
+            assertTrue(events.stream().filter(event -> "ssh_disconnected".equals(event.event()))
+                    .allMatch(event -> event.context().matches(
+                            "input bytes: \\d+\\noutput bytes: \\d+\\n"
+                                    + "connected for: [\\d.]+ seconds?")));
         } finally {
             if (originalKnownHosts == null) System.clearProperty("maverick.auth.known-hosts");
             else System.setProperty("maverick.auth.known-hosts", originalKnownHosts);
