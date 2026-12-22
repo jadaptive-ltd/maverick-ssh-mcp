@@ -19,6 +19,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
     interface Interaction {
         List<String> request(String method, List<String> prompts) throws Exception;
         void verifiedHost(String fingerprint);
+        default boolean approveAccount(String algorithm, String fingerprint) throws Exception { return false; }
         default boolean approveHostKey(boolean changed, String algorithm, String fingerprint,
                 List<String> previous) throws Exception {
             return false;
@@ -425,6 +426,18 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         @Override
+        public boolean approveAccount(String algorithm, String fingerprint) throws Exception {
+            synchronized (this) { presentedFingerprint = fingerprint; }
+            try {
+                return "trust".equals(request("host-key-account", List.of(
+                        "Verify the " + algorithm + " fingerprint independently. Approval saves this SSH account "
+                        + "and host key on the node for future connections, including AI requests.")).getFirst());
+            } finally {
+                synchronized (this) { presentedFingerprint = ""; }
+            }
+        }
+
+        @Override
         public boolean approveHostKey(boolean changed, String algorithm, String fingerprint,
                 List<String> previous) throws Exception {
             synchronized (this) {
@@ -536,7 +549,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 }
                 answer = response;
                 if (!choices.isEmpty()) {
-                    hostKeyAudit = connectionAudit;
+                    hostKeyAudit = "host-key-account".equals(method) ? null : connectionAudit;
                     hostKeyAccepted = !"reject".equals(values.getFirst());
                     hostKeyFingerprint = presentedFingerprint;
                     hostKeyRejected = !hostKeyAccepted;
@@ -831,7 +844,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     static List<String> hostKeyChoices(String method) {
         return switch (method) {
-            case "host-key-new" -> List.of("trust", "reject");
+            case "host-key-new", "host-key-account" -> List.of("trust", "reject");
             case "host-key-changed" -> List.of("replace", "reject");
             default -> List.of();
         };

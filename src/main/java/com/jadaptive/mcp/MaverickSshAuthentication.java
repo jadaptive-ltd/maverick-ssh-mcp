@@ -56,15 +56,22 @@ final class MaverickSshAuthentication {
     static SshClient connect(SshClientBuilder builder, String host, int port, SshConnectionGate.Target target,
             SshTeamsService teams, SshAuthenticationBroker.Interaction interaction, Integer idleTimeout,
             SshAuthenticationBroker.ConnectionAudit audit) throws Exception {
-        String knownHostsPath = System.getProperty("maverick.auth.known-hosts");
-        var knownHosts = new InteractiveHostKeys(
-                knownHostsPath == null ? KnownHostsFile.defaultKnownHostsFile() : Path.of(knownHostsPath),
-                host, port, interaction);
+        com.sshtools.common.knownhosts.HostKeyVerification verification;
+        if (target != null && target.trust() != null) {
+            verification = target.trust().verifier((algorithm, fingerprint) ->
+                    interaction != null && interaction.approveAccount(algorithm, fingerprint));
+        } else {
+            String knownHostsPath = System.getProperty("maverick.auth.known-hosts");
+            var knownHosts = new InteractiveHostKeys(
+                    knownHostsPath == null ? KnownHostsFile.defaultKnownHostsFile() : Path.of(knownHostsPath),
+                    host, port, interaction);
+            verification = (ignored, key) -> knownHosts.verify(key);
+        }
         builder.onConfigure(context -> {
             context.setPreferKeyboardInteractiveOverPassword(false);
             if (interaction != null) context.setIdleAuthenticationTimeoutSeconds(300);
             if (idleTimeout != null) context.setIdleConnectionTimeoutSeconds(idleTimeout);
-            context.setHostKeyVerification((ignored, key) -> knownHosts.verify(key));
+            context.setHostKeyVerification(verification);
         });
         var sshConfig = LocalSshConfig.read(host);
         var providers = java.util.Map.<String, Provider>of(
@@ -127,6 +134,8 @@ final class MaverickSshAuthentication {
         }
         Duration timeout = interaction == null ? Duration.ofSeconds(30) : Duration.ofHours(1);
         try {
+            if (interaction != null && target != null && target.trust() != null)
+                interaction.verifiedHost(client.getHostKey().getFingerprint());
             if (interaction != null) interaction.connection(client.getConnection());
             for (var authentication : authenticators) {
                 if (!client.isConnected() || client.isAuthenticated()) break;

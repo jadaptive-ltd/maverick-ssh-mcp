@@ -31,6 +31,7 @@ public final class SshServerAccess implements SshConnectionGate {
         default void checkAccount(String host, int port, String username) throws ToolPermissionDenied {
             check(host, port, username);
         }
+        default Trust trust(String host, int port, String username) { return null; }
         void authenticated(String host, int port, com.sshtools.client.SshClient client) throws Exception;
     }
 
@@ -76,6 +77,8 @@ public final class SshServerAccess implements SshConnectionGate {
             }
             var row = new HashMap<String, Object>();
             row.put("id", grantId(entry));
+            row.put("trustedHostKeys", entry.get("trustedHostKeys") instanceof ArrayNode keys
+                    ? keys : mapper.createArrayNode());
             row.put("alias", entry.path("alias").asText());
             row.put("host", entry.path("host").asText());
             row.put("port", entry.path("port").asInt());
@@ -90,6 +93,10 @@ public final class SshServerAccess implements SshConnectionGate {
     }
 
     public synchronized void add(JsonNode input) throws Exception {
+        addVerified(input, null);
+    }
+
+    public synchronized void addVerified(JsonNode input, ObjectNode key) throws Exception {
         String alias = input.path("alias").asText().strip().toLowerCase(Locale.ROOT);
         String host = input.path("host").asText().strip();
         String username = input.path("username").asText().strip();
@@ -124,10 +131,15 @@ public final class SshServerAccess implements SshConnectionGate {
         if (!credentials.isEmpty()) {
             entry.put("credentials", encryption().encrypt(mapper.writeValueAsString(credentials)));
         }
+        if (key != null) entry.putArray("trustedHostKeys").add(key);
         save(entries);
     }
 
     public synchronized void update(JsonNode input) throws Exception {
+        updateVerified(input, null);
+    }
+
+    public synchronized void updateVerified(JsonNode input, ObjectNode key) throws Exception {
         String id = input.path("id").asText();
         if (id.isBlank()) throw new IllegalArgumentException("An SSH account id is required.");
 
@@ -194,6 +206,8 @@ public final class SshServerAccess implements SshConnectionGate {
             }
         }
 
+        if (identityChanged) selected.remove("trustedHostKeys");
+        if (key != null) selected.putArray("trustedHostKeys").add(key);
         selected.put("id", identityChanged ? java.util.UUID.randomUUID().toString() : selectedId);
         selected.put("alias", alias).put("host", host).put("port", port).put("username", username);
         if (updatedCredentials.isEmpty()) {
@@ -232,11 +246,19 @@ public final class SshServerAccess implements SshConnectionGate {
             throw new ToolPermissionDenied("SSH username is required");
         }
         var target = resolve(alias, port, username, grants);
-        if (inventory != null) inventory.check(target.host(), target.port(), username);
+        if (inventory != null) {
+            inventory.check(target.host(), target.port(), username);
+            return new Target(target.host(), target.port(), target.password(), target.privateKey(),
+                    target.passphrase(), inventory.trust(target.host(), target.port(), username));
+        }
         return target;
     }
 
     public synchronized void discover(String host, int port, String username) throws Exception {
+        discover(host, port, username, null);
+    }
+
+    public synchronized void discover(String host, int port, String username, ObjectNode key) throws Exception {
         String rawHost = Objects.requireNonNull(host, "host").strip();
         String rawUsername = Objects.requireNonNull(username, "username");
         if (!rawUsername.equals(rawUsername.strip())) throw new IllegalArgumentException("Invalid SSH username.");
@@ -254,7 +276,7 @@ public final class SshServerAccess implements SshConnectionGate {
         }
         var input = mapper.createObjectNode().put("alias", alias).put("host", rawHost).put("port", port)
                 .put("username", rawUsername);
-        add(input);
+        addVerified(input, key);
     }
 
     @Override
@@ -317,6 +339,35 @@ public final class SshServerAccess implements SshConnectionGate {
             }
         }
         throw new ToolPermissionDenied("SSH server alias, port or username is not allowed");
+    }
+
+    public record AccountKeys(String id, ArrayNode keys) {}
+
+    public synchronized AccountKeys accountKeys(String host, int port, String user) {
+        for (var row : entries()) {
+            if (sameIdentity(row, host, port, user)) return keys(row);
+        }
+        return null;
+    }
+
+    private AccountKeys keys(JsonNode row) {
+        if (row.has("trustedHostKeys") && !row.get("trustedHostKeys").isArray())
+            throw new IllegalStateException("Invalid account trust data.");
+        return new AccountKeys(grantId(row), row.has("trustedHostKeys")
+                ? (ArrayNode) row.get("trustedHostKeys") : mapper.createArrayNode());
+    }
+
+    public synchronized void changeKeys(String host, int port, String user, AccountKeys expected,
+            ArrayNode replacement) throws java.io.IOException {
+        var entries = entries();
+        for (var row : entries) {
+            if (sameIdentity(row, host, port, user) && keys(row).equals(expected)) {
+                ((ObjectNode) row).set("trustedHostKeys", replacement);
+                save(entries);
+                return;
+            }
+        }
+        throw new IllegalArgumentException("SSH account changed. Reload before continuing.");
     }
 
     private static String grantId(JsonNode entry) {

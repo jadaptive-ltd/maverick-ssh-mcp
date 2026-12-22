@@ -13,7 +13,20 @@ public interface SshConnectionGate {
         return true;
     }
 
-    record Target(String host, int port, String password, String privateKey, String passphrase) {
+    @FunctionalInterface
+    interface Approval {
+        boolean approve(String algorithm, String fingerprint) throws Exception;
+    }
+
+    @FunctionalInterface
+    interface Trust {
+        com.sshtools.common.knownhosts.HostKeyVerification verifier(Approval approval);
+    }
+
+    record Target(String host, int port, String password, String privateKey, String passphrase, Trust trust) {
+        public Target(String host, int port, String password, String privateKey, String passphrase) {
+            this(host, port, password, privateKey, passphrase, null);
+        }
         @Override
         public String toString() {
             return "SSH target " + host + ":" + port;

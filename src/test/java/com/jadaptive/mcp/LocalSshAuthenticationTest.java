@@ -886,6 +886,42 @@ class LocalSshAuthenticationTest {
         }
     }
 
+    @Test
+    void accountApprovalPrecedesAuthenticationAndBypassesKnownHosts() throws Exception {
+        var pair = SshKeyPairGenerator.generateKeyPair("ssh-ed25519", 0);
+        var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
+        var host = "127.0.0.1";
+        int port;
+        try (var socket = new ServerSocket(0, 1, InetAddress.getByName(host))) {
+            port = socket.getLocalPort();
+        }
+        try (var server = new SshServer(host, port);
+                var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
+            server.addHostKey(pair);
+            server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "fixture".toCharArray()));
+            server.start();
+            var target = new SshConnectionGate.Target(host, port, null, null, null,
+                    approval -> (ignored, key) -> {
+                        try {
+                            return approval.approve(key.getAlgorithm(), key.getFingerprint());
+                        } catch (Exception error) {
+                            return false;
+                        }
+                    });
+            var request = broker.start("origin", host, port, "mcp", null, interaction ->
+                    MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget(host, port)
+                            .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(10)),
+                            host, port, target, teams, interaction, null, null));
+            request.initial();
+            var challenge = broker.providerRequests().find(request.id).orElseThrow();
+            assertEquals("host-key-account", challenge.method());
+            assertEquals(pair.getPublicKey().getFingerprint(), challenge.hostFingerprint());
+            assertTrue(broker.providerRequests().respond(request.id, challenge.challengeId(),
+                    java.util.Map.of("field-0", "trust"), InteractionProvider.Retention.ONCE));
+            assertEquals("password", request.initial().get("authenticationMethod"));
+        }
+    }
+
     private SshAuthenticationBroker.Request startHostKeyTestConnection(SshAuthenticationBroker broker,
             SshTeamsService teams, int port) throws Exception {
         return startHostKeyTestConnection(broker, teams, port, null);

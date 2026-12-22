@@ -168,10 +168,14 @@ final class LocalBrowserInteraction implements AutoCloseable {
                             <button name="field-0" value="reject">Reject</button>
                             """);
         } else if (!choices.isEmpty()) {
+            if ("host-key-account".equals(request.method())) {
+                html.append("<tr><td colspan=\"2\">").append(escape(request.fields().getFirst().label()))
+                        .append("</td></tr>");
+            }
             html.append("</tbody></table><p>Compare this fingerprint with one obtained independently before accepting.</p>");
             for (var choice : choices) {
                 var label = switch (choice) {
-                    case "trust" -> "Trust and save";
+                    case "trust" -> "host-key-account".equals(request.method()) ? "Approve account" : "Trust and save";
                     case "replace" -> "Replace saved key";
                     default -> "Reject";
                 };
@@ -202,7 +206,7 @@ final class LocalBrowserInteraction implements AutoCloseable {
             }
             html.append("</tbody></table><button>Submit</button> <button name=\"action\" value=\"cancel\">Cancel</button>");
         }
-        var heading = request.input() != null ? escape(request.input().title()) : !choices.isEmpty() ? "Host Key Verification"
+        var heading = request.input() != null ? escape(request.input().title()) : "host-key-account".equals(request.method()) ? "Approve SSH account and host key" : !choices.isEmpty() ? "Host Key Verification"
                 : IniCommandGate.APPROVAL.equals(request.method()) ? "SSH Command Approval" : "Authentication required";
         page(tx, Status.OK, html.append("</form>").toString(), false, heading);
     }

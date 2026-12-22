@@ -543,7 +543,7 @@ final class McpToolset {
             Thread.currentThread().interrupt();
             return error("SSH connection request interrupted.");
         } catch (Exception exception) {
-            return error("SSH connection denied or failed. Check local policy and known_hosts.");
+            return error("SSH connection denied or failed. Check the SSH access policy and trusted host keys.");
         }
     }
 
