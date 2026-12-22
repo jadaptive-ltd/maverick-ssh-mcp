@@ -154,12 +154,14 @@ final class McpToolset {
                 (exchange, request) -> runGatedSshConnect(toolGate, registry, exchange, audit, request,
                         (args, connectionAudit) -> sshConnect(args, registry, sshTeamService, sshConnectionGate,
                                 authentication, ownerOf(exchange), toolGate, connectionAudit)));
-        for (String operation : List.of("status", "complete", "cancel")) {
-            spec.toolCall(tool("ssh_auth_" + operation,
+        for (String operation : List.of("ssh_auth_status", "ssh_auth_complete", "ssh_approval_complete", "ssh_auth_cancel")) {
+            spec.toolCall(tool(operation,
                     switch (operation) {
-                        case "status" -> "Read-only status check. Show any new approval link to the user. Automatically poll pending requests at pollAfterSeconds intervals without a chat reply. Stop on expiry or terminal status. Only ssh_auth_complete resumes an authenticated request.";
-                        case "cancel" -> "Cancel the pending authentication or approval request by requestId.";
-                        default -> "Complete an approved request by requestId. This can resume the original operation.";
+                        case "ssh_auth_status" -> "Read-only status check. Show any new approval link to the user. Automatically poll pending requests at pollAfterSeconds intervals without a chat reply. Stop on expiry or terminal status. When authenticated, call the returned completionTool once with requestId. Secure input ends at delivered and needs no completion.";
+                        case "ssh_auth_cancel" -> "Cancel a pending connection, operation approval or secure input by requestId. This can interrupt the associated shell.";
+                        case "ssh_auth_complete" -> "Register an already authenticated SSH connection from ssh_connect and return its sshHandle. Use only when ssh_auth_status reports authenticated and completionTool is ssh_auth_complete. Cannot approve accounts, trust keys, submit credentials or execute commands.";
+                        case "ssh_approval_complete" -> "Complete a user-approved operation on its original SSH session. May execute a command or SFTP operation, modify or delete remote data, or return a shell or process handle. Use only when authenticated and completionTool is ssh_approval_complete.";
+                        default -> throw new IllegalArgumentException(operation);
                     },
                     """
                     {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"description":"Opaque request identifier from the authentication provider.","type":"string"}}}
@@ -276,13 +278,13 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_execute_and_output")));
 
-        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Follow completionTool from ssh_auth_status. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec_with_password_prompt")));
 
-        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider. Follow completionTool from ssh_auth_status and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm opening the child shell when required by policy.","type":"boolean"}}}
                 """),
@@ -560,15 +562,20 @@ final class McpToolset {
         return client;
     }
 
-    private static McpSchema.CallToolResult authenticationResult(SshAuthenticationBroker broker,
+    static McpSchema.CallToolResult authenticationResult(SshAuthenticationBroker broker,
             HandleRegistry registry, String owner, String operation, Map<String, Object> args) {
         if (broker == null || args == null || args.size() != 1 || !(args.get("requestId") instanceof String id)) {
             return error("Authentication request unavailable.");
         }
         var request = broker.get(id, owner);
         if (request == null) return error("Authentication request unavailable.");
-        if (operation.equals("cancel")) request.fail("cancelled");
-        return ok(operation.equals("complete") ? request.complete(registry) : request.publicStatus());
+        if (operation.equals("ssh_auth_cancel")) request.fail("cancelled");
+        else if (!operation.equals("ssh_auth_status")) {
+            if (!operation.equals(request.completionTool))
+                return error("Wrong completion tool. Check ssh_auth_status for the required completionTool.");
+            return ok(request.complete(registry));
+        }
+        return ok(request.publicStatus());
     }
 
     private static void applyIdleConnectionTimeout(SshClientBuilder builder,

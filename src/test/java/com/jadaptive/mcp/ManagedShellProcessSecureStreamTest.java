@@ -117,6 +117,12 @@ class ManagedShellProcessSecureStreamTest {
         var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                 specification, process);
         assertEquals("authentication_required", AuthenticationWait.ready(request).get("status"));
+        assertTrue(!request.publicStatus().containsKey("completionTool"));
+        try (var registry = new HandleRegistry()) {
+            for (var tool : List.of("ssh_auth_complete", "ssh_approval_complete"))
+                assertTrue(McpToolset.authenticationResult(broker, registry, "session", tool,
+                        Map.of("requestId", request.id)).isError());
+        }
         assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of(secret)));
         assertEquals("delivered", AuthenticationWait.ready(request).get("status"));
     }

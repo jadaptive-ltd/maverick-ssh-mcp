@@ -105,6 +105,14 @@ class McpToolDescriptionsContractTest {
                     assertDescriptions(tool.name(), schemaMap(tool.inputSchema()));
                 }
 
+                var connection = toolsByName.get("ssh_auth_complete").annotations();
+                assertFalse(connection.readOnlyHint());
+                assertFalse(connection.destructiveHint());
+                assertFalse(connection.openWorldHint());
+                var operation = toolsByName.get("ssh_approval_complete").annotations();
+                assertFalse(operation.readOnlyHint());
+                assertTrue(operation.destructiveHint());
+                assertTrue(operation.openWorldHint());
                 if (bridge) {
                     assertFalse(toolsByName.containsKey("socket_open"));
                     McpSchema.Tool registrationPoll = toolsByName.get("sshteam_register_poll");

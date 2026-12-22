@@ -22,7 +22,9 @@ final class ToolEffects {
             // Reads drain the process buffer. They cannot be replayed.
             case "shell_process_read" -> hints(false, false, false);
             case "socket_read", "socket_set_options" -> hints(false, false, true);
-            case "ssh_auth_complete", "ssh_exec", "shell_exec", "shell_execute_and_output",
+            // Registering a previously authenticated client only changes the local handle registry.
+            case "ssh_auth_complete" -> hints(false, false, false);
+            case "ssh_approval_complete", "ssh_exec", "shell_exec", "shell_execute_and_output",
                     "shell_exec_with_password_prompt", "shell_open_child", "shell_process_write", "shell_request_input",
                     "sftp_rmdir", "sftp_rm", "sftp_rename", "sftp_chmod", "sftp_chown",
                     "sftp_file_open", "sftp_file_write", "sshteam_revoke_device", "cmdintelligence_deregister",

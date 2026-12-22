@@ -101,6 +101,8 @@ class BridgeCallerIntegrationTest {
                     AuthenticationWait.ready(() -> ok("ssh_auth_status", request)).get("status"));
             assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());
             denied("bridge", BOB, "ssh_auth_complete", request);
+            assertEquals("ssh_auth_complete", ok("ssh_auth_status", request).get("completionTool"));
+            denied("bridge", ALICE, "ssh_approval_complete", request);
             var completed = ok("ssh_auth_complete", request);
             assertNotNull(completed.get("sshHandle"), completed::toString);
             assertEquals(1, audits.stream().filter(event -> "ssh_connect".equals(event.event())).count());

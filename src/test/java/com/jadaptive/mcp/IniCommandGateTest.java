@@ -140,7 +140,16 @@ class IniCommandGateTest {
             assertFalse(provider.respond(request.id, challenge.challengeId(), answer, InteractionProvider.Retention.ONCE));
             assertEquals("authenticated", request.initial().get("status"));
             assertTrue(check(gate, target, "systemctl restart nginx").isEmpty());
-            assertEquals(1, request.complete(handles).get("invocation"));
+            var owner = "bridge:prf_" + "a".repeat(64);
+            var args = Map.<String, Object>of("requestId", request.id);
+            assertEquals("ssh_approval_complete", request.publicStatus().get("completionTool"));
+            assertTrue(McpToolset.authenticationResult(broker, handles, owner, "ssh_auth_complete", args).isError());
+            assertTrue(McpToolset.authenticationResult(broker, handles, "other", "ssh_approval_complete", args).isError());
+            assertEquals(0, invocations.get());
+            assertFalse(Boolean.TRUE.equals(McpToolset.authenticationResult(
+                    broker, handles, owner, "ssh_approval_complete", args).isError()));
+            assertEquals(1, invocations.get());
+            assertFalse(request.publicStatus().containsKey("completionTool"));
             assertEquals(1, request.complete(handles).get("invocation"));
         }
     }

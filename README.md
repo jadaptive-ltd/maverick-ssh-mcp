@@ -156,7 +156,7 @@ For Docker, run the companion inside the same container:
 docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 ```
 
-Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Terminal `failed`, `cancelled`, and `expired` statuses include a safe `failureReason`: `connection_failed`, `connection_timeout`, `authentication_failed`, `rejected`, `cancelled`, `expired`, or `failed`. Only after `authenticated` should the client call `ssh_auth_complete` once. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Terminal `failed`, `cancelled`, and `expired` statuses include a safe `failureReason`: `connection_failed`, `connection_timeout`, `authentication_failed`, `rejected`, `cancelled`, `expired`, or `failed`. After `authenticated`, call the returned `completionTool` once with the same `requestId`. Use `ssh_auth_complete` to claim an authenticated connection and `ssh_approval_complete` for an approved operation on the existing session. Clients that previously used `ssh_auth_complete` for both must update. Secure input ends at `delivered` without either call. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
 
 Operational authentication failure logs contain only the terminal reason and a `trace` formed from the first 16 lowercase hexadecimal characters of SHA-256 over the UTF-8 request ID. They do not contain the request ID, approval link, payload, exception, or secret, allowing services to correlate the failure without exposing request data.
 
@@ -192,7 +192,7 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 
 | Area | Tools and behaviour |
 | --- | --- |
-| SSH connection and auth | `ssh_connect`, `ssh_status`, `ssh_close`; `ssh_auth_status`, `ssh_auth_complete`, and `ssh_auth_cancel` resume local host-key, credential, or policy requests |
+| SSH connection and auth | `ssh_connect`, `ssh_status`, `ssh_close`; `ssh_auth_status`, `ssh_auth_complete`, `ssh_approval_complete`, and `ssh_auth_cancel` resume local host-key, credential, or policy requests |
 | One-off commands | `ssh_exec` runs a stateless SSH exec request; shell state and working-directory changes do not carry to the next call |
 | Persistent shell | `shell_open`, `shell_status`, `shell_close`, `shell_exec`, `shell_execute_and_output`, password-prompt and child-shell flows, plus process read/write/status/cancel tools |
 | SFTP | Open/close a session; inspect and change directories; list/stat; create/remove/rename/link/chmod/chown; random-access file open/read/write/close |
