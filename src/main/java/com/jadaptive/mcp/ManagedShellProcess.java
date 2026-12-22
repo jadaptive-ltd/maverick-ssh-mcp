@@ -30,6 +30,7 @@ final class ManagedShellProcess {
         java.io.OutputStream stdin();
         boolean isClosed();
         int exitCode();
+        default boolean disconnected() { return false; }
         void close();
     }
     private Dedicated dedicated;
@@ -43,13 +44,14 @@ final class ManagedShellProcess {
     private StreamOutput mergedFilter;
 
     // A dedicated exec channel has no parent command interpreter to receive late stdin.
-    void startDedicated(SessionChannelNG channel, String command) throws IOException {
+    void startDedicated(SessionChannelNG channel, String command, java.util.function.BooleanSupplier connected) throws IOException {
         startDedicated(new Dedicated() {
             public java.io.InputStream stdout() { return channel.getInputStream(); }
             public java.io.InputStream stderr() { return channel.getStderrStream(); }
             public java.io.OutputStream stdin() { return channel.getOutputStream(); }
             public boolean isClosed() { return channel.isClosed(); }
             public int exitCode() { return channel.getExitCode(); }
+            public boolean disconnected() { return !connected.getAsBoolean(); }
             public void close() { channel.close(); }
         }, command);
     }
@@ -323,8 +325,16 @@ final class ManagedShellProcess {
             stdoutFilter = null;
             stderrFilter = null;
             mergedFilter = null;
+            // Capture evidence before releasing the channel. A bare EOF is ambiguous.
+            var reason = SshAuthenticationBroker.InputEnd.UNKNOWN;
+            if (pending != null) {
+                if (channel.disconnected()) reason = SshAuthenticationBroker.InputEnd.CONNECTION;
+                else if ("exited".equals(result) && code != null && code != SessionChannelNG.EXITCODE_NOT_RECEIVED)
+                    reason = SshAuthenticationBroker.InputEnd.PROCESS;
+            }
+            var interruption = reason;
             Thread.startVirtualThread(() -> {
-                if (pending != null) pending.fail("cancelled");
+                if (pending != null) pending.interrupted(interruption);
                 channel.close();
             });
         }

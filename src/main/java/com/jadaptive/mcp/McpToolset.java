@@ -1309,7 +1309,7 @@ final class McpToolset {
                 try {
                     if (!channel.executeCommand(command).waitFor(30_000).isDoneAndSuccess())
                         throw new IOException("Exec channel failed");
-                    process.startDedicated(channel, command);
+                    process.startDedicated(channel, command, ssh::isConnected);
                 } catch (Exception failed) {
                     channel.close();
                     process.finish("failed", null);
@@ -2230,7 +2230,13 @@ final class McpToolset {
         @Override
         public void received(boolean delivered) {
             if (!received.compareAndSet(false, true)) return;
-            emit("shell_input_received", delivered ? "Success" : "Failed");
+            emit(delivered ? "shell_input_received" : "shell_input_failed", delivered ? "Success" : "Failed");
+        }
+
+        @Override
+        public void ended(SshAuthenticationBroker.InputEnd end) {
+            if (!received.compareAndSet(false, true)) return;
+            emit(end.event, end == SshAuthenticationBroker.InputEnd.CANCELLED ? "Success" : "Failed");
         }
 
         private void emit(String event, String status) {

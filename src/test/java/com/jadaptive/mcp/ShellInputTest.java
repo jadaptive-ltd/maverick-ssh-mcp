@@ -173,11 +173,14 @@ class ShellInputTest {
     }
 
     @Test void auditsInputRequestAndTerminalOutcomeOnceWithoutPolling() throws Exception {
-        for (String outcome : List.of("delivered", "cancelled", "expired", "write-failed")) {
+        for (String outcome : List.of("delivered", "cancelled", "expired", "write-failed",
+                "connection", "process", "unknown", "relay-expiry", "relay-rejection")) {
             var events = new java.util.concurrent.CopyOnWriteArrayList<SshToolAudit>();
             var audit = new McpToolset.ShellInputAudit(events::add,
                     "audit-client", "192.0.2.10", "Bridge", "user@example.test:22");
-            var channel = new Channel();
+            var channel = new Channel() {
+                public boolean disconnected() { return outcome.equals("connection"); }
+            };
             var process = new ManagedShellProcess("shell", "terminal", () -> {});
             try (var broker = new SshAuthenticationBroker(
                     outcome.equals("expired") ? Duration.ofMillis(500) : Duration.ofSeconds(2))) {
@@ -194,6 +197,10 @@ class ShellInputTest {
                 var challenge = request.interactiveChallenge();
                 if (outcome.equals("cancelled")) {
                     assertTrue(broker.providerRequests().cancel(request.id));
+                } else if (outcome.startsWith("relay-")) {
+                    assertTrue(broker.providerRequests().terminate(request.id, outcome.equals("relay-expiry")));
+                } else if (List.of("connection", "process", "unknown").contains(outcome)) {
+                    process.finish("exited", outcome.equals("process") ? 0 : Integer.MIN_VALUE);
                 } else if (!outcome.equals("expired")) {
                     assertTrue(request.answer(challenge.challengeId(),
                             List.of(outcome.equals("write-failed") ? "x".repeat(513) : "fixture-token")));
@@ -203,8 +210,16 @@ class ShellInputTest {
                 request.fail("expired");
                 assertEquals(2, events.size());
                 var received = events.get(1);
-                assertEquals("shell_input_received", received.event());
-                assertEquals(outcome.equals("delivered") ? "Success" : "Failed", received.status());
+                assertEquals(switch (outcome) {
+                    case "delivered" -> "shell_input_received";
+                    case "cancelled" -> "shell_input_cancelled";
+                    case "expired", "relay-expiry" -> "shell_input_expired";
+                    case "connection" -> "connection_interrupted";
+                    case "process" -> "process_interrupted";
+                    case "unknown" -> "shell_input_interrupted";
+                    default -> "shell_input_failed";
+                }, received.event(), outcome);
+                assertEquals(List.of("delivered", "cancelled").contains(outcome) ? "Success" : "Failed", received.status());
                 assertEquals(outcome.equals("delivered") ? "fixture-token\n"
                                 : "", channel.bytes.toString(StandardCharsets.UTF_8));
                 assertTrue(events.stream().allMatch(event -> event.source().equals("audit-client")

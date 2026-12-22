@@ -47,6 +47,15 @@ final class SshAuthenticationBroker implements AutoCloseable {
         void failed();
     }
 
+    enum InputEnd {
+        CANCELLED("shell_input_cancelled"), EXPIRED("shell_input_expired"),
+        CONNECTION("connection_interrupted"), PROCESS("process_interrupted"),
+        UNKNOWN("shell_input_interrupted"), FAILED("shell_input_failed");
+
+        final String event;
+        InputEnd(String event) { this.event = event; }
+    }
+
     interface InputAudit {
         static InputAudit empty() {
             return delivered -> {};
@@ -54,6 +63,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
         default void requested() {}
         void received(boolean delivered);
+        default void ended(InputEnd end) { received(false); }
     }
 
     private final ConcurrentMap<String, Request> requests = new ConcurrentHashMap<>();
@@ -97,6 +107,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 var request = local(id);
                 if (request == null) return false;
                 request.fail("cancelled");
+                return true;
+            }
+
+            public boolean terminate(String id, boolean expired) {
+                var request = local(id);
+                if (request == null) return false;
+                request.fail(expired ? "expired" : "failed");
                 return true;
             }
 
@@ -310,7 +327,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             active = List.copyOf(requests.values());
             requests.clear();
         }
-        active.forEach(request -> request.fail("cancelled"));
+        active.forEach(request -> request.interrupted(InputEnd.UNKNOWN));
         synchronized (credentials) {
             credentials.values().forEach(entry -> java.util.Arrays.fill(entry.value(), '\0'));
             credentials.clear();
@@ -706,14 +723,22 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         void fail(String state) {
-            fail(state, null, false);
+            fail(state, null, false, switch (state) {
+                case "expired" -> InputEnd.EXPIRED;
+                case "cancelled" -> InputEnd.CANCELLED;
+                default -> InputEnd.FAILED;
+            });
+        }
+
+        void interrupted(InputEnd reason) {
+            fail("cancelled", null, false, reason);
         }
 
         void failAttempt(Throwable failure) {
-            fail("failed", failure, true);
+            fail("failed", failure, true, InputEnd.FAILED);
         }
 
-        private void fail(String state, Throwable failure, boolean sshAttempt) {
+        private void fail(String state, Throwable failure, boolean sshAttempt, InputEnd end) {
             CompletableFuture<List<String>> responseToCancel;
             Runnable abortAction;
             SshClient clientToClose;
@@ -761,7 +786,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             }
             if (failedInputAudit != null) {
                 try {
-                    failedInputAudit.received(false);
+                    failedInputAudit.ended(end);
                 } catch (RuntimeException ignored) {
                     // Keep interaction cleanup independent from audit reporting.
                 }
