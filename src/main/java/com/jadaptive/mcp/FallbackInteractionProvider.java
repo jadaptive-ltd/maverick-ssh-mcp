@@ -72,6 +72,10 @@ final class FallbackInteractionProvider implements InteractionProvider {
                 return find(id).isPresent() && requests.cancel(id);
             }
 
+            public boolean reject(String id, String reason) {
+                return find(id).isPresent() && requests.reject(id, reason);
+            }
+
             public boolean terminate(String id, boolean expired) {
                 return find(id).isPresent() && requests.terminate(id, expired);
             }

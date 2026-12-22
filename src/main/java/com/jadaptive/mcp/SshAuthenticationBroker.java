@@ -118,6 +118,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 return true;
             }
 
+            public boolean reject(String id, String reason) {
+                var request = local(id);
+                if (request == null) return false;
+                request.fail("failed", null, false, InputEnd.FAILED, InteractionProvider.rejectionCode(reason));
+                return true;
+            }
+
             public boolean terminate(String id, boolean expired) {
                 var request = local(id);
                 if (request == null) return false;
@@ -370,6 +377,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private Instant deadline = Instant.now().plus(lifetime);
         private String status = "processing";
         private String failureReason = "";
+        private boolean relayRejected;
         private String fingerprint = "";
         private String presentedFingerprint = "";
         private String method = "";
@@ -686,7 +694,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     if (Boolean.TRUE.equals(shellResult.get("commandFailed"))) result.put("status", "failed");
                     result.put("result", shellResult.getOrDefault("commandResult", shellResult));
                 }
-            } else if ("rejected".equals(failureReason)) {
+            } else if ("rejected".equals(failureReason) || relayRejected) {
                 result.put("status", "rejected");
             }
             return result;
@@ -799,6 +807,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         private void fail(String state, Throwable failure, boolean sshAttempt, InputEnd end) {
+            fail(state, failure, sshAttempt, end, null);
+        }
+
+        private void fail(String state, Throwable failure, boolean sshAttempt, InputEnd end, String rejection) {
             CompletableFuture<List<String>> responseToCancel;
             Runnable abortAction;
             SshClient clientToClose;
@@ -811,7 +823,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 if (executing || handle != null || shellResult != null
                         || !"processing".equals(status) && !"authenticated".equals(status) && !awaiting()) return;
                 status = state;
-                failureReason = reason = "rejected".equals(failureReason) ? "rejected" : sshAttempt ? reasonFor(failure) : state.equals("cancelled")
+                relayRejected = rejection != null;
+                failureReason = reason = relayRejected ? rejection : "rejected".equals(failureReason) ? "rejected" : sshAttempt ? reasonFor(failure) : state.equals("cancelled")
                         ? "cancelled" : state.equals("expired") ? "expired" : "failed";
                 failureTrace = trace;
 

@@ -43,8 +43,19 @@ public interface InteractionProvider {
         Optional<Challenge> find(String requestId);
         boolean respond(String requestId, String challengeId, Map<String, String> values, Retention retention);
         boolean cancel(String requestId);
+        default boolean reject(String requestId, String reason) { return terminate(requestId, false); }
         default boolean terminate(String requestId, boolean expired) { return cancel(requestId); }
         default String terminalReason(String requestId) { return ""; }
+    }
+
+    /** Never relay provider text or identifiers to a client or log. */
+    static String rejectionCode(String code) {
+        return switch (code == null ? "" : code) {
+            case "invalid_form", "duplicate_request", "relay_capacity", "node_capacity",
+                    "invalid_ttl", "invalid_routing", "recipient_unavailable", "routing_unavailable",
+                    "membership_denied", "relay_replaced" -> code;
+            default -> "rejected";
+        };
     }
 
     enum Retention { ONCE, SESSION, SAVED }

@@ -87,6 +87,24 @@ class LocalSshAuthenticationTest {
     }
 
     @Test
+    void providerRejectionRetainsOnlySafeReasons() throws Exception {
+        try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20));
+                var handles = new HandleRegistry()) {
+            for (String code : List.of("recipient_unavailable", "private detail")) {
+                var request = broker.start(handles, "origin", "test.invalid", 22, "tester", interaction -> {
+                    interaction.approveHostKey(false, "ssh-ed25519", "test-fingerprint", List.of());
+                    throw new IllegalStateException();
+                });
+                request.initial();
+                assertTrue(broker.providerRequests().reject(request.id, code));
+                assertEquals("rejected", request.snapshot().get("status"));
+                assertEquals(code.startsWith("private") ? "rejected" : code, request.snapshot().get("failureReason"));
+                assertFalse(request.snapshot().toString().contains("private detail"));
+            }
+        }
+    }
+
+    @Test
     void workerDiagnosticsIncludeCauseAndFramesWithoutExceptionMessages() {
         var failure = new IllegalStateException("private-message", new java.io.IOException("private-cause"));
         var attempt = diagnose("fixture", interaction -> { throw failure; });
