@@ -55,6 +55,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
                 return requests.find(id).filter(challenge -> remote(id) == remote);
             }
 
+            @Override
+            public Optional<String> bridgeProfile(String id) {
+                return find(id).flatMap(challenge -> requests.bridgeProfile(id));
+            }
+
             public boolean respond(String id, String challenge, Map<String, String> fields, Retention retention) {
                 return find(id).isPresent() && requests.respond(id, challenge, fields, retention);
             }

@@ -207,10 +207,11 @@ class LocalSshAuthenticationTest {
                     return java.util.Optional.ofNullable(link.get());
                 }
             };
+            var profile = "prf_" + "a".repeat(64);
             var routing = new FallbackInteractionProvider(relay, relay, () -> true);
             broker.setInteractionProvider(routing);
             try (var started = routing.start(broker.providerRequests())) {
-                var request = broker.start(handles, "origin", "test.invalid", 22, "tester", interaction -> {
+                var request = broker.start(handles, "bridge:" + profile, "test.invalid", 22, "tester", interaction -> {
                     interaction.approveHostKey(false, "ssh-ed25519", "test-fingerprint", List.of());
                     throw new IllegalStateException();
                 });
@@ -226,6 +227,8 @@ class LocalSshAuthenticationTest {
                 assertFalse(initial.isDone());
                 var requests = delivery.get();
                 assertEquals(request.id, requests.pending().getFirst().requestId());
+                assertEquals(java.util.Optional.of(profile), requests.bridgeProfile(request.id));
+                assertTrue(requests.bridgeProfile("unknown").isEmpty());
                 link.set("https://relay.example/s/approval");
                 requests.urlReady(request.id);
                 var result = initial.get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -235,13 +238,13 @@ class LocalSshAuthenticationTest {
                 assertTrue(result.get("message").toString().contains("without waiting for a chat reply"));
                 var before = requests.pending().getFirst();
                 for (int poll = 0; poll < 3; poll++) {
-                    var status = broker.get(request.id, "origin").publicStatus();
+                    var status = broker.get(request.id, "bridge:" + profile).publicStatus();
                     assertEquals(3, status.get("pollAfterSeconds"));
                     assertEquals(link.get(), status.get("authenticationUrl"));
                     assertEquals("authentication_required", status.get("status"));
                 }
                 assertEquals(before, requests.pending().getFirst());
-                assertSame(request, broker.get(request.id, "origin"));
+                assertSame(request, broker.get(request.id, "bridge:" + profile));
                 assertNull(broker.get(request.id, "other-session"));
                 assertEquals(link.get(), request.snapshot().get("interactionUrl"));
                 // The relay delivers host-key rejection through Requests.cancel.
