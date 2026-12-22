@@ -81,6 +81,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     InteractionProvider.Requests providerRequests() {
         return new InteractionProvider.Requests() {
+            public java.util.Optional<String> bridgeProfile(String id) {
+                var request = local(id);
+                if (request == null || request.owner == null || !request.owner.matches("bridge:prf_[0-9a-f]{64}"))
+                    return java.util.Optional.empty();
+                return java.util.Optional.of(request.owner.substring("bridge:".length()));
+            }
+
             public List<InteractionProvider.Challenge> pending() {
                 return requests.values().stream().map(Request::interactiveChallenge)
                         .filter(challenge -> !challenge.fields().isEmpty()).toList();

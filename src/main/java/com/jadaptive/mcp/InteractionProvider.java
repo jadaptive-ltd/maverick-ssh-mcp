@@ -32,6 +32,9 @@ public interface InteractionProvider {
 
     /** The trusted provider may inspect each challenge and submit responses until its expiry. */
     interface Requests {
+        /** Authenticated forwarding profile, absent for direct or legacy sessions. */
+        default Optional<String> bridgeProfile(String requestId) { return Optional.empty(); }
+
         List<Challenge> pending();
         default void urlReady(String requestId) {}
         Optional<Challenge> find(String requestId);

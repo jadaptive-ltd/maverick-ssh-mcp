@@ -120,7 +120,7 @@ class IniCommandGateTest {
                 var handles = new HandleRegistry()) {
             var invocations = new java.util.concurrent.atomic.AtomicInteger();
             var command = List.of("systemctl", "restart", "nginx");
-            var request = broker.startShellWithResult("owner", "prod.internal", 22, "deploy", "SHA256:test",
+            var request = broker.startShellWithResult("bridge:prf_" + "a".repeat(64), "prod.internal", 22, "deploy", "SHA256:test",
                     null, interaction -> {
                         var response = interaction.request(IniCommandGate.APPROVAL, List.of(
                                 "Approve systemctl restart nginx", "Edited rule"));
@@ -130,6 +130,8 @@ class IniCommandGateTest {
             assertEquals("authentication_required", request.initial().get("status"));
             assertNull(broker.get(request.id, "other"));
             var provider = broker.providerRequests();
+            assertEquals("prf_" + "a".repeat(64), provider.bridgeProfile(request.id).orElseThrow());
+            assertTrue(provider.bridgeProfile("unknown").isEmpty());
             var challenge = provider.find(request.id).orElseThrow();
             assertTrue(challenge.fields().stream().noneMatch(InteractionProvider.Field::masked));
             var answer = Map.of("field-0", "exact", "field-1", "");
