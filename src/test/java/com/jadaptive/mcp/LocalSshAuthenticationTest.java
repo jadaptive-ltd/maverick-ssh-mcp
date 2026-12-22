@@ -31,6 +31,8 @@ import com.sshtools.server.InMemoryPasswordAuthenticator;
 import com.sshtools.server.SshServer;
 
 class LocalSshAuthenticationTest {
+    private final HandleRegistry handles = new HandleRegistry();
+    @org.junit.jupiter.api.AfterEach void closeHandles() { handles.close(); }
     @TempDir Path directory;
 
     private final java.util.Queue<String> reports = new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -129,7 +131,7 @@ class LocalSshAuthenticationTest {
             server.addAuthenticator(new InMemoryPasswordAuthenticator().addUser("mcp", "test-password".toCharArray()));
             server.start();
             var teams = new SshTeamsService(SshTeamsDeviceStore.forPath(directory.resolve("teams")));
-            var request = broker.start("origin", "127.0.0.1", port, "mcp", diagnose("password", interaction ->
+            var request = broker.start(handles, "origin", "127.0.0.1", port, "mcp", diagnose("password", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
                             "127.0.0.1", port, null, teams, interaction, null)));
@@ -163,14 +165,14 @@ class LocalSshAuthenticationTest {
             for (int i = 0; i < 200 && "processing".equals(request.publicStatus().get("status")); i++) Thread.sleep(20);
             assertEquals("authenticated", request.publicStatus().get("status"));
             assertFalse(request.publicStatus().containsKey("pollAfterSeconds"));
-            var first = request.complete(handles);
+            var first = request.snapshot();
             assertNotNull(first.get("sshHandle"));
-            assertEquals(first.get("sshHandle"), request.complete(handles).get("sshHandle"));
+            assertEquals(first.get("sshHandle"), request.snapshot().get("sshHandle"));
             assertFalse(handles.handlesBelongTo(first, "other"));
             assertTrue(handles.handlesBelongTo(first, "origin"));
             assertEquals(1, broker.credentials().size());
             assertFalse(broker.credentials().toString().contains("test-password"));
-            var reused = broker.start("origin", "127.0.0.1", port, "mcp", diagnose("password-reuse", interaction ->
+            var reused = broker.start(handles, "origin", "127.0.0.1", port, "mcp", diagnose("password-reuse", interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
                             "127.0.0.1", port, null, teams, interaction, null)));
@@ -208,7 +210,7 @@ class LocalSshAuthenticationTest {
             var routing = new FallbackInteractionProvider(relay, relay, () -> true);
             broker.setInteractionProvider(routing);
             try (var started = routing.start(broker.providerRequests())) {
-                var request = broker.start("origin", "test.invalid", 22, "tester", interaction -> {
+                var request = broker.start(handles, "origin", "test.invalid", 22, "tester", interaction -> {
                     interaction.approveHostKey(false, "ssh-ed25519", "test-fingerprint", List.of());
                     throw new IllegalStateException();
                 });
@@ -241,7 +243,7 @@ class LocalSshAuthenticationTest {
                 assertEquals(before, requests.pending().getFirst());
                 assertSame(request, broker.get(request.id, "origin"));
                 assertNull(broker.get(request.id, "other-session"));
-                assertEquals(link.get(), request.complete(handles).get("authenticationUrl"));
+                assertEquals(link.get(), request.snapshot().get("interactionUrl"));
                 // The relay delivers host-key rejection through Requests.cancel.
                 assertTrue(requests.cancel(request.id));
                 var rejected = request.publicStatus();
@@ -283,8 +285,8 @@ class LocalSshAuthenticationTest {
                     released.countDown();
                 }
             };
-            var cancelled = broker.start("origin", "test.invalid", 22, "tester", audit, attempt);
-            var expired = broker.start("origin", "test.invalid", 22, "tester", audit, attempt);
+            var cancelled = broker.start(handles, "origin", "test.invalid", 22, "tester", audit, attempt);
+            var expired = broker.start(handles, "origin", "test.invalid", 22, "tester", audit, attempt);
             assertEquals("authentication_required", cancelled.initial().get("status"));
             assertEquals("authentication_required", expired.initial().get("status"));
             cancelled.fail("cancelled");
@@ -304,7 +306,7 @@ class LocalSshAuthenticationTest {
     @Timeout(10)
     void retainsTypedTerminalReasonsWithoutChangingRepeatedPendingPolls() throws Exception {
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
-            var trusted = broker.start("origin", "trusted.example", 22, "tester", interaction -> {
+            var trusted = broker.start(handles, "origin", "trusted.example", 22, "tester", interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new java.io.IOException("private trusted failure");
             });
@@ -322,7 +324,7 @@ class LocalSshAuthenticationTest {
             assertEquals("connection_failed", broker.providerRequests().terminalReason(trusted.id));
             assertFalse(trusted.publicStatus().toString().contains("private trusted failure"));
 
-            var rejected = broker.start("origin", "rejected.example", 22, "tester", interaction -> {
+            var rejected = broker.start(handles, "origin", "rejected.example", 22, "tester", interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new java.io.IOException("private rejected failure");
             });
@@ -331,19 +333,19 @@ class LocalSshAuthenticationTest {
             assertEquals("failed", AuthenticationWait.ready(rejected).get("status"));
             assertEquals("rejected", rejected.publicStatus().get("failureReason"));
 
-            var timeout = broker.start("origin", "timeout.example", 22, "tester",
+            var timeout = broker.start(handles, "origin", "timeout.example", 22, "tester",
                     interaction -> { throw new java.util.concurrent.TimeoutException("private timeout"); });
             assertEquals("failed", AuthenticationWait.ready(timeout).get("status"));
             assertEquals("connection_timeout", timeout.publicStatus().get("failureReason"));
 
-            var authenticatedTransport = broker.start("origin", "auth.example", 22, "tester", interaction -> {
+            var authenticatedTransport = broker.start(handles, "origin", "auth.example", 22, "tester", interaction -> {
                 interaction.connection(null);
                 throw new java.io.IOException("private authentication failure");
             });
             assertEquals("failed", AuthenticationWait.ready(authenticatedTransport).get("status"));
             assertEquals("authentication_failed", authenticatedTransport.publicStatus().get("failureReason"));
 
-            var outstanding = broker.start("origin", "cancel.example", 22, "tester", interaction -> {
+            var outstanding = broker.start(handles, "origin", "cancel.example", 22, "tester", interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new AssertionError("cancelled interaction released");
             });
@@ -354,7 +356,7 @@ class LocalSshAuthenticationTest {
         }
 
         try (var shortLived = new SshAuthenticationBroker(Duration.ofSeconds(1))) {
-            var expired = shortLived.start("origin", "expired.example", 22, "tester", interaction -> {
+            var expired = shortLived.start(handles, "origin", "expired.example", 22, "tester", interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new AssertionError("expired interaction released");
             });
@@ -387,7 +389,7 @@ class LocalSshAuthenticationTest {
             var noPrompt = broker.startShell("origin", "test.invalid", 22, "operator", "fingerprint",
                     () -> fail("Completed sudo was closed"), interaction -> java.util.Map.of("exitCode", 0));
             assertEquals("authenticated", noPrompt.initial().get("status"));
-            assertEquals(0, noPrompt.complete(handles).get("exitCode"));
+            assertEquals(0, ((java.util.Map<?,?>) noPrompt.snapshot().get("result")).get("exitCode"));
 
             var prompted = broker.startShell("origin", "test.invalid", 22, "operator", "fingerprint",
                     () -> fail("Completed sudo was closed"), interaction -> {
@@ -403,8 +405,8 @@ class LocalSshAuthenticationTest {
             assertTrue(prompted.answerFields(challenge, java.util.Map.of("field-0", "test-value"),
                     InteractionProvider.Retention.ONCE));
             assertEquals("authenticated", prompted.initial().get("status"));
-            assertEquals(7, prompted.complete(handles).get("exitCode"));
-            assertFalse(prompted.complete(handles).toString().contains("test-value"));
+            assertEquals(7, ((java.util.Map<?,?>) prompted.snapshot().get("result")).get("exitCode"));
+            assertFalse(((java.util.Map<?,?>) prompted.snapshot().get("result")).toString().contains("test-value"));
         }
     }
 
@@ -416,22 +418,25 @@ class LocalSshAuthenticationTest {
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(2));
                 var handles = new HandleRegistry()) {
             var accepted = broker.startShellWithResult("owner", "test.invalid", 22, "operator", "fingerprint",
-                    () -> fail("Handed-off shell must stay open"), interaction -> registry -> {
+                    () -> fail("Handed-off shell must stay open"), interaction -> () -> {
                         handedOff.incrementAndGet();
                         return java.util.Map.of("childExpectShellHandle", "child");
                     });
             assertEquals("authenticated", accepted.initial().get("status"));
-            assertEquals(0, handedOff.get());
-            assertEquals("child", accepted.complete(handles).get("childExpectShellHandle"));
-            assertEquals("child", accepted.complete(handles).get("childExpectShellHandle"));
+            assertEquals(1, handedOff.get());
+            assertEquals("child", ((java.util.Map<?,?>) accepted.snapshot().get("result")).get("childExpectShellHandle"));
+            assertEquals("child", ((java.util.Map<?,?>) accepted.snapshot().get("result")).get("childExpectShellHandle"));
             assertEquals(1, handedOff.get());
 
             var unclaimed = broker.startShellWithResult("owner", "test.invalid", 22, "operator", "fingerprint",
-                    closed::countDown, interaction -> registry -> java.util.Map.of("childExpectShellHandle", "unused"));
-            assertEquals("authenticated", unclaimed.initial().get("status"));
+                    closed::countDown, interaction -> {
+                        interaction.request("command-password", List.of("Password"));
+                        return () -> java.util.Map.of("childExpectShellHandle", "unused");
+                    });
+            assertEquals("authentication_required", unclaimed.initial().get("status"));
             assertTrue(closed.await(4, java.util.concurrent.TimeUnit.SECONDS));
-            assertEquals("expired", unclaimed.publicStatus().get("status"));
-            assertFalse(unclaimed.complete(handles).containsKey("childExpectShellHandle"));
+            assertEquals("expired", unclaimed.snapshot().get("status"));
+            assertFalse(unclaimed.snapshot().containsKey("result"));
         }
     }
 
@@ -489,18 +494,18 @@ class LocalSshAuthenticationTest {
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                     .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(5)),
                             "127.0.0.1", port, null, teams, interaction, null));
-            var first = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            var first = broker.start(handles, "origin", "127.0.0.1", port, "mcp", attempt);
             assertEquals("passphrase", AuthenticationWait.ready(first).get("authenticationMethod"));
             assertTrue(first.answer(first.details().get("challenge").toString(), List.of("test-passphrase"), true));
             assertEquals("authenticated", AuthenticationWait.ready(first).get("status"));
             var remembered = broker.credentials().getFirst();
             assertEquals("passphrase", remembered.get("method"));
 
-            var second = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            var second = broker.start(handles, "origin", "127.0.0.1", port, "mcp", attempt);
             assertEquals("authenticated", AuthenticationWait.ready(second).get("status"));
             broker.removeCredential(remembered.get("id").toString());
 
-            var third = broker.start("origin", "127.0.0.1", port, "mcp", attempt);
+            var third = broker.start(handles, "origin", "127.0.0.1", port, "mcp", attempt);
             assertEquals("passphrase", AuthenticationWait.ready(third).get("authenticationMethod"));
             assertTrue(third.answer(third.details().get("challenge").toString(), List.of("wrong-passphrase"), true));
             assertEquals("failed", AuthenticationWait.ready(third).get("status"));
@@ -511,13 +516,13 @@ class LocalSshAuthenticationTest {
             var vaultState = directory.resolve("server-state").resolve("vault");
             String savedId;
             try (var saving = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
-                var wrong = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
+                var wrong = saving.start(handles, "origin", "127.0.0.1", port, "mcp", attempt);
                 assertEquals("passphrase", AuthenticationWait.ready(wrong).get("authenticationMethod"));
                 assertTrue(wrong.answer(wrong.details().get("challenge").toString(), List.of("wrong-passphrase"), false, true));
                 assertEquals("failed", AuthenticationWait.ready(wrong).get("status"));
                 assertTrue(saving.credentials().isEmpty());
 
-                var good = saving.start("origin", "127.0.0.1", port, "mcp", attempt);
+                var good = saving.start(handles, "origin", "127.0.0.1", port, "mcp", attempt);
                 assertEquals("passphrase", AuthenticationWait.ready(good).get("authenticationMethod"));
                 assertEquals(true, good.details().get("canSave"));
                 assertTrue(good.answer(good.details().get("challenge").toString(), List.of("test-passphrase"), false, true));
@@ -530,10 +535,10 @@ class LocalSshAuthenticationTest {
                         java.nio.charset.StandardCharsets.ISO_8859_1).contains("test-passphrase"));
             }
             try (var restarted = new SshAuthenticationBroker(Duration.ofSeconds(12), new AuthCredentialVault(vaultState, AuthHsmConfiguration.software(software)))) {
-                assertEquals("authenticated", AuthenticationWait.ready(restarted.start("origin", "127.0.0.1", port, "mcp", attempt)).get("status"));
+                assertEquals("authenticated", AuthenticationWait.ready(restarted.start(handles, "origin", "127.0.0.1", port, "mcp", attempt)).get("status"));
                 restarted.removeCredential(savedId);
                 assertTrue(restarted.credentials().isEmpty());
-                assertEquals("passphrase", AuthenticationWait.ready(restarted.start("origin", "127.0.0.1", port, "mcp", attempt)).get("authenticationMethod"));
+                assertEquals("passphrase", AuthenticationWait.ready(restarted.start(handles, "origin", "127.0.0.1", port, "mcp", attempt)).get("authenticationMethod"));
             }
         } finally {
             System.setProperty("user.home", originalHome);
@@ -571,7 +576,7 @@ class LocalSshAuthenticationTest {
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
             var provider = broker.providerRequests();
             var received = new java.util.concurrent.CompletableFuture<List<String>>();
-            var request = broker.start("origin", "test.invalid", 22, "tester", interaction -> {
+            var request = broker.start(handles, "origin", "test.invalid", 22, "tester", interaction -> {
                 interaction.verifiedHost("test-fingerprint");
                 var first = interaction.request("keyboard-interactive", List.of("Password", "Verification code"));
                 var second = interaction.request("keyboard-interactive", List.of("Second verification code"));
@@ -805,7 +810,7 @@ class LocalSshAuthenticationTest {
                 }
             };
 
-            var rejected = broker.start("origin", "alias.example", 2222, "tester", audit, interaction -> {
+            var rejected = broker.start(handles, "origin", "alias.example", 2222, "tester", audit, interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new java.io.IOException("fixture failure");
             });
@@ -821,11 +826,11 @@ class LocalSshAuthenticationTest {
             awaitFailureCount(failures, 1);
             for (int poll = 0; poll < 3; poll++) {
                 assertEquals("failed", rejected.publicStatus().get("status"));
-                rejected.complete(new HandleRegistry());
+                rejected.snapshot();
             }
             assertEquals(1, failures.get());
 
-            var trusted = broker.start("origin", "alias.example", 2222, "tester", audit, interaction -> {
+            var trusted = broker.start(handles, "origin", "alias.example", 2222, "tester", audit, interaction -> {
                 interaction.approveHostKey(true, "ssh-ed25519", "fingerprint", List.of("old"));
                 throw new java.io.IOException("fixture failure");
             });
@@ -837,7 +842,7 @@ class LocalSshAuthenticationTest {
             assertEquals(List.of(false, true), decisions);
             awaitFailureCount(failures, 2);
 
-            var known = broker.start("origin", "alias.example", 2222, "tester", audit, interaction -> {
+            var known = broker.start(handles, "origin", "alias.example", 2222, "tester", audit, interaction -> {
                 interaction.verifiedHost("already-trusted-fingerprint");
                 throw new java.io.IOException("fixture failure");
             });
@@ -845,7 +850,7 @@ class LocalSshAuthenticationTest {
             assertEquals(List.of(false, true), decisions);
             awaitFailureCount(failures, 3);
 
-            var cancelled = broker.start("origin", "alias.example", 2222, "tester", audit, interaction -> {
+            var cancelled = broker.start(handles, "origin", "alias.example", 2222, "tester", audit, interaction -> {
                 interaction.approveHostKey(false, "ssh-ed25519", "fingerprint", List.of());
                 throw new java.io.IOException("fixture failure");
             });
@@ -865,7 +870,7 @@ class LocalSshAuthenticationTest {
         String revoked = "@revoked example.test " + SshKeyUtils.getOpenSSHFormattedKey(key) + "\n";
         Files.writeString(known, revoked);
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(5))) {
-            var revokedRequest = broker.start("origin", "example.test", 22, "mcp", interaction -> {
+            var revokedRequest = broker.start(handles, "origin", "example.test", 22, "mcp", interaction -> {
                 assertFalse(new InteractiveHostKeys(known, "example.test", 22, interaction).verify(key));
                 throw new java.io.IOException();
             });
@@ -873,7 +878,7 @@ class LocalSshAuthenticationTest {
             assertEquals(revoked, Files.readString(known));
 
             Files.delete(known);
-            var request = broker.start("origin", "example.test", 22, "mcp", interaction -> {
+            var request = broker.start(handles, "origin", "example.test", 22, "mcp", interaction -> {
                 new InteractiveHostKeys(known, "example.test", 22, interaction).verify(key);
                 throw new java.io.IOException();
             });
@@ -908,7 +913,7 @@ class LocalSshAuthenticationTest {
                             return false;
                         }
                     });
-            var request = broker.start("origin", host, port, "mcp", null, interaction ->
+            var request = broker.start(handles, "origin", host, port, "mcp", null, interaction ->
                     MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget(host, port)
                             .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(10)),
                             host, port, target, teams, interaction, null, null));
@@ -929,7 +934,7 @@ class LocalSshAuthenticationTest {
 
     private SshAuthenticationBroker.Request startHostKeyTestConnection(SshAuthenticationBroker broker,
             SshTeamsService teams, int port, SshAuthenticationBroker.ConnectionAudit audit) throws Exception {
-        var request = broker.start("origin", "127.0.0.1", port, "mcp", audit, diagnose("host-key", interaction ->
+        var request = broker.start(handles, "origin", "127.0.0.1", port, "mcp", audit, diagnose("host-key", interaction ->
                 MaverickSshAuthentication.connect(SshClientBuilder.create().withTarget("127.0.0.1", port)
                                 .withUsername("mcp").withConnectTimeout(Duration.ofSeconds(6)),
                         "127.0.0.1", port, null, teams, interaction, null, audit)));

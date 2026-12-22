@@ -156,7 +156,7 @@ class McpRuntimeEmbeddingIntegrationTest {
                 assertEquals(200, call.statusCode(), call.body());
                 for (String tool : java.util.List.of("shell_process_read",
                         "shell_process_write", "shell_process_status", "shell_process_cancel",
-                        "shell_request_input")) {
+                        "shell_process_request_input")) {
                     String arguments = tool.equals("shell_process_write")
                             ? "\"processHandle\":\"missing\",\"data\":\"safe\""
                             : "\"processHandle\":\"missing\"";
@@ -174,7 +174,7 @@ class McpRuntimeEmbeddingIntegrationTest {
         assertEquals(2, events.stream().filter(event -> event.event().equals("shell_input_requested")).count());
         assertFalse(events.stream().anyMatch(event -> java.util.Set.of(
                 "shell_process_read", "shell_process_write", "shell_process_status",
-                "shell_request_input").contains(event.event())));
+                "shell_process_request_input").contains(event.event())));
         assertEquals("Direct", terminal.get(0).transport());
         assertEquals("Bridge", terminal.get(1).transport());
         for (var event : terminal) {

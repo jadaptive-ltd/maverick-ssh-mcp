@@ -31,7 +31,7 @@ class McpToolsetSshExecTest {
             assertEquals("sudo uptime", McpToolset.auditContext(tool, arguments, null));
         }
         assertEquals("df -h", McpToolset.auditContext("ssh_exec", arguments, null));
-        assertEquals("", McpToolset.auditContext("shell_request_input", arguments, null));
+        assertEquals("", McpToolset.auditContext("shell_process_request_input", arguments, null));
     }
 
     @Test

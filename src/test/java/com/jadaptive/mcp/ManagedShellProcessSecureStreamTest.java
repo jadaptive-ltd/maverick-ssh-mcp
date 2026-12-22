@@ -117,14 +117,18 @@ class ManagedShellProcessSecureStreamTest {
         var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                 specification, process);
         assertEquals("authentication_required", AuthenticationWait.ready(request).get("status"));
-        assertTrue(!request.publicStatus().containsKey("completionTool"));
+        assertEquals("shell_process_input_complete", request.snapshot().get("pollTool"));
+        assertEquals("awaiting_input", request.snapshot().get("status"));
         try (var registry = new HandleRegistry()) {
-            for (var tool : List.of("ssh_auth_complete", "ssh_approval_complete"))
-                assertTrue(McpToolset.authenticationResult(broker, registry, "session", tool,
-                        Map.of("requestId", request.id)).isError());
+            for (var tool : List.of("ssh_connect_complete", "ssh_operation_status"))
+                assertTrue(McpToolset.operationResult(broker, "session", tool,
+                        Map.of("operationId", request.id)).isError());
         }
         assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of(secret)));
         assertEquals("delivered", AuthenticationWait.ready(request).get("status"));
+        assertEquals(true, request.snapshot().get("delivered"));
+        assertEquals("completed", request.snapshot().get("status"));
+        assertTrue(!request.snapshot().containsKey("result"));
     }
 
     private static String awaitOutput(ManagedShellProcess process) throws InterruptedException {

@@ -85,7 +85,7 @@ final class CommandBoundary {
         if (StandardGatedTool.SSH_EXEC.toolName().equals(toolName)) {
             return checkCommand(toolName, stringValue(args, "command"), true);
         }
-        if ("shell_request_input".equals(toolName)) {
+        if ("shell_process_request_input".equals(toolName)) {
             var process = registry.process(stringValue(args, "processHandle"));
             if (process == null || !process.acceptsSecureInput())
                 return Optional.of("Only a dedicated secure input command can receive a response.");

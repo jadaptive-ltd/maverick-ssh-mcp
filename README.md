@@ -156,7 +156,18 @@ For Docker, run the companion inside the same container:
 docker exec -it maverick-ssh-mcp maverick-auth respond REQUEST_ID
 ```
 
-Clients can present the approval link immediately and poll `ssh_auth_status` at the suggested `pollAfterSeconds` interval while you respond. No chat reply is needed when the client supports polling. Polling cannot approve a request. Stop polling if the request expires, fails, is cancelled or becomes unavailable. Terminal `failed`, `cancelled`, and `expired` statuses include a safe `failureReason`: `connection_failed`, `connection_timeout`, `authentication_failed`, `rejected`, `cancelled`, `expired`, or `failed`. After `authenticated`, call the returned `completionTool` once with the same `requestId`. Use `ssh_auth_complete` to claim an authenticated connection and `ssh_approval_complete` for an approved operation on the existing session. Clients that previously used `ssh_auth_complete` for both must update. Secure input ends at `delivered` without either call. For an SSH connection, the resulting `sshHandle` is then used for `ssh_exec`, a persistent shell, or SFTP. Never give the AI client an SSH credential directly.
+When any tool returns `operationId` and `pollAfterSeconds`, show each new
+`interactionUrl` immediately. Poll only its `pollTool` with that `operationId`
+at the suggested interval. Never resubmit the initiating command to get its result.
+Stop on `completed`, `failed`, `rejected`, `cancelled`, `expired` or an unavailable operation.
+
+- `ssh_connect_complete` returns the registered `sshHandle`.
+- `ssh_operation_status` returns the deferred operation's cached `result`.
+- `shell_process_input_complete` confirms delivery with `delivered`. The input goes directly to the process.
+
+The Node continues automatically when the user responds, even if the client stops polling.
+Use `ssh_operation_cancel` to cancel pending work. Cancellation cannot undo a command
+that has started. Keep credentials and approval decisions outside the chat.
 
 Operational authentication failure logs contain only the terminal reason and a `trace` formed from the first 16 lowercase hexadecimal characters of SHA-256 over the UTF-8 request ID. They do not contain the request ID, approval link, payload, exception, or secret, allowing services to correlate the failure without exposing request data.
 
@@ -192,7 +203,7 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 
 | Area | Tools and behaviour |
 | --- | --- |
-| SSH connection and auth | `ssh_connect`, `ssh_status`, `ssh_close`; `ssh_auth_status`, `ssh_auth_complete`, `ssh_approval_complete`, and `ssh_auth_cancel` resume local host-key, credential, or policy requests |
+| SSH connections and operations | `ssh_connect`, `ssh_status`, `ssh_close`, `ssh_connect_complete`, `ssh_operation_status`, `ssh_operation_cancel` |
 | One-off commands | `ssh_exec` runs a stateless SSH exec request; shell state and working-directory changes do not carry to the next call |
 | Persistent shell | `shell_open`, `shell_status`, `shell_close`, `shell_exec`, `shell_execute_and_output`, password-prompt and child-shell flows, plus process read/write/status/cancel tools |
 | SFTP | Open/close a session; inspect and change directories; list/stat; create/remove/rename/link/chmod/chown; random-access file open/read/write/close |
@@ -217,7 +228,7 @@ shell. The command starts in the remote user's default environment,
 independently of the open terminal, and must satisfy the same command gate and
 4,096-code-point boundary as other commands.
 
-Read the prompt with `shell_process_read`. Pass any sign-in URL and instructions in `displayFields` to `shell_request_input` with the returned `processHandle`. Show the user only the returned link to the
+Read the prompt with `shell_process_read`. Pass any sign-in URL and instructions in `displayFields` to `shell_process_request_input` with the returned `processHandle`. Show the user only the returned link to the
 interaction page. It shows the SSH destination and full command. Check both
 before entering the value; the complete command is never truncated. The remote
 command receives the one line and can use it as intended. Only approve input
@@ -235,7 +246,7 @@ no user information, explicit port or fragment, and match any configured host al
 The response is one masked line of up to 512 characters. Choose `eol` from
 `LF` (default), `CR`, `CRLF` or `NONE`. The request lasts 5–300 seconds
 (`timeoutSeconds`, default 300), capped by the server interaction timeout.
-Poll `ssh_auth_status` using the request ID. After `delivered`, drain `shell_process_read` and check
+Poll `shell_process_input_complete` using the operation ID. After `delivered: true`, drain `shell_process_read` and check
 `shell_process_status` for the command exit code. The server activates output
 protection before writing to stdin:
 

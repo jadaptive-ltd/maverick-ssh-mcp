@@ -38,7 +38,7 @@ class McpToolDescriptionsContractTest {
             "socket_open", """
                     {"type":"object","required":["host","port"],"properties":{"host":{"type":"string"},"port":{"type":"integer"},"connectTimeoutMs":{"type":"integer","default":30000},"options":{"type":"object","properties":{"tcpNoDelay":{"type":"boolean"},"keepAlive":{"type":"boolean"},"reuseAddress":{"type":"boolean"},"oobInline":{"type":"boolean"},"sendBufferSize":{"type":"integer"},"receiveBufferSize":{"type":"integer"},"soTimeoutMs":{"type":"integer"},"lingerSeconds":{"type":"integer"},"trafficClass":{"type":"integer"}}}}}
                     """,
-            "shell_request_input", """
+            "shell_process_request_input", """
                     {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
                       "processHandle":{"type":"string"},"title":{"type":"string","maxLength":100},
                       "description":{"type":"string","maxLength":512},"inputLabel":{"type":"string","maxLength":100},
@@ -105,14 +105,21 @@ class McpToolDescriptionsContractTest {
                     assertDescriptions(tool.name(), schemaMap(tool.inputSchema()));
                 }
 
-                var connection = toolsByName.get("ssh_auth_complete").annotations();
-                assertFalse(connection.readOnlyHint());
+                for (String old : List.of("shell_request_input", "ssh_auth_complete", "ssh_auth_status",
+                        "ssh_auth_cancel", "ssh_approval_complete")) assertFalse(toolsByName.containsKey(old));
+                var input = toolsByName.get("shell_process_input_complete").annotations();
+                assertTrue(input.readOnlyHint());
+                assertFalse(input.destructiveHint());
+                assertFalse(input.openWorldHint());
+                assertFalse(toolsByName.get("ssh_operation_cancel").annotations().readOnlyHint());
+                var connection = toolsByName.get("ssh_connect_complete").annotations();
+                assertTrue(connection.readOnlyHint());
                 assertFalse(connection.destructiveHint());
                 assertFalse(connection.openWorldHint());
-                var operation = toolsByName.get("ssh_approval_complete").annotations();
-                assertFalse(operation.readOnlyHint());
-                assertTrue(operation.destructiveHint());
-                assertTrue(operation.openWorldHint());
+                var operation = toolsByName.get("ssh_operation_status").annotations();
+                assertTrue(operation.readOnlyHint());
+                assertFalse(operation.destructiveHint());
+                assertFalse(operation.openWorldHint());
                 if (bridge) {
                     assertFalse(toolsByName.containsKey("socket_open"));
                     McpSchema.Tool registrationPoll = toolsByName.get("sshteam_register_poll");

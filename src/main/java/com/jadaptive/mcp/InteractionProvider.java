@@ -8,6 +8,9 @@ import java.util.Optional;
 
 /** Trusted delivery channel for human interaction with an SSH authentication attempt. */
 public interface InteractionProvider {
+    /** Select the delivery route before publishing a challenge. */
+    default void prepareInteraction(String requestId) {}
+
     String name();
 
     AutoCloseable start(Requests requests) throws IOException;

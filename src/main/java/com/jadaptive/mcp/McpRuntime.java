@@ -390,7 +390,11 @@ public final class McpRuntime implements AutoCloseable {
                 debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, sshAudit, restrictedToolset && !scoped);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
-                .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle.")
+                .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle."
+                        + " If a tool returns operationId and pollAfterSeconds, show any new interactionUrl immediately."
+                        + " Poll only the returned pollTool with operationId at that interval until completed, rejected,"
+                        + " failed, cancelled or expired. Approval continues work automatically. Never repeat the original"
+                        + " action to check progress. Use shell_process_request_input for secure input and never ask for secrets in chat.")
                 .requestTimeout(Duration.ofSeconds(60))
                 .immediateExecution(true)
                 .build();

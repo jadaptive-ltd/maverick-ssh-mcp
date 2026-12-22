@@ -365,17 +365,17 @@ final class ManagedShellProcess {
     Map<String, Object> view(String handle, int maxChars) {
         var request = approval;
         // Query the broker outside the process monitor. Cancellation may take the locks in reverse order.
-        Map<String, Object> auth = request == null ? Map.of() : request.publicStatus();
+        Map<String, Object> auth = request == null ? Map.of() : request.snapshot();
         synchronized (this) {
             var result = new LinkedHashMap<String, Object>();
             result.put("processHandle", handle);
             result.put("shellHandle", shellHandle);
             Object authState = auth.get("status");
             String status = state;
-            if ("starting".equals(state) && ("authentication_required".equals(authState)
-                    || "additional_interaction_required".equals(authState))) {
-                status = "authentication_required";
-                result.put("authentication", auth);
+            if ("starting".equals(state) && ("pending_approval".equals(authState)
+                    || "processing".equals(authState))) {
+                status = authState.toString();
+                result.putAll(auth);
             }
             result.put("status", status);
             result.put("active", ended == 0);

@@ -180,19 +180,19 @@ final class SshAuthenticationBroker implements AutoCloseable {
         this.vault = vault;
     }
 
-    synchronized Request start(String owner, String host, int port, String username, Attempt attempt)
+    synchronized Request start(HandleRegistry registry, String owner, String host, int port, String username, Attempt attempt)
             throws InterruptedException {
-        return start(owner, host, port, username, null, attempt);
+        return start(registry, owner, host, port, username, null, attempt);
     }
 
-    synchronized Request start(String owner, String host, int port, String username,
+    synchronized Request start(HandleRegistry registry, String owner, String host, int port, String username,
             ConnectionAudit audit, Attempt attempt) throws InterruptedException {
         if (closed || requests.size() >= 256 || !slots.tryAcquire()) throw new IllegalStateException("SSH authentication is at capacity");
-        var request = new Request(owner, host, port, username, audit, null, "ssh_auth_complete");
+        var request = new Request(owner, host, port, username, audit, null, "ssh_connect_complete");
         requests.put(request.id, request);
         workers.submit(() -> {
             try {
-                request.finish(attempt.connect(request));
+                request.finish(attempt.connect(request), registry);
             } catch (Exception exception) {
                 request.failAttempt(exception);
             } finally {
@@ -201,7 +201,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         });
         timer.schedule(() -> {
             request.fail("expired");
-            timer.schedule(() -> requests.remove(request.id, request), 30, TimeUnit.SECONDS);
+            retire(request);
         }, lifetime.toMillis(), TimeUnit.MILLISECONDS);
         return request;
     }
@@ -215,13 +215,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
             String fingerprint, Runnable closeShell, ShellAttempt attempt) {
         return startShellWithResult(owner, host, port, username, fingerprint, closeShell, interaction -> {
             var result = attempt.run(interaction);
-            return registry -> result;
+            return () -> result;
         });
     }
 
     @FunctionalInterface
     interface ShellHandleAttempt {
-        java.util.function.Function<HandleRegistry, Map<String, Object>> run(Interaction interaction) throws Exception;
+        java.util.function.Supplier<Map<String, Object>> run(Interaction interaction) throws Exception;
     }
 
     synchronized Request startShellWithResult(String owner, String host, int port, String username,
@@ -229,7 +229,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         if (closed || requests.size() >= 256 || !slots.tryAcquire()) {
             throw new IllegalStateException("SSH authentication is at capacity");
         }
-        var request = new Request(owner, host, port, username, null, null, "ssh_approval_complete");
+        var request = new Request(owner, host, port, username, null, null, "ssh_operation_status");
         request.verifiedHost(fingerprint);
         request.abort = closeShell;
         requests.put(request.id, request);
@@ -244,7 +244,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         });
         timer.schedule(() -> {
             request.fail("expired");
-            timer.schedule(() -> requests.remove(request.id, request), 30, TimeUnit.SECONDS);
+            retire(request);
         }, lifetime.toMillis(), TimeUnit.MILLISECONDS);
         return request;
     }
@@ -259,7 +259,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             ShellInput specification, ManagedShellProcess process, InputAudit inputAudit) {
         if (closed || provider == null || requests.size() >= 256 || !slots.tryAcquire())
             throw new IllegalStateException("Secure interaction unavailable");
-        var request = new Request(owner, host, port, username, null, inputAudit, null);
+        var request = new Request(owner, host, port, username, null, inputAudit, "shell_process_input_complete");
         request.verifiedHost(fingerprint);
         request.input = specification.prompt();
         long ttl = Math.min(lifetime.toMillis(), specification.timeoutSeconds() * 1000L);
@@ -308,9 +308,21 @@ final class SshAuthenticationBroker implements AutoCloseable {
         });
         timer.schedule(() -> {
             request.fail("expired");
-            timer.schedule(() -> requests.remove(request.id, request), 30, TimeUnit.SECONDS);
+            retire(request);
         }, ttl, TimeUnit.MILLISECONDS);
         return request;
+    }
+
+    private void retire(Request request) {
+        timer.schedule(() -> {
+            synchronized (request) {
+                if (request.executing || Instant.now().isBefore(request.retainUntil)) {
+                    retire(request);
+                    return;
+                }
+                requests.remove(request.id, request);
+            }
+        }, 30, TimeUnit.SECONDS);
     }
 
     Request get(String id, String owner) {
@@ -349,7 +361,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
         final String owner;
         private Runnable abort;
         private Map<String, Object> shellResult;
-        private java.util.function.Function<HandleRegistry, Map<String, Object>> shellCompletion;
+        private boolean executing;
+        private Instant retainUntil = Instant.MIN;
         private final String host;
         private final int port;
         private final String username;
@@ -385,11 +398,11 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         // Bind the operation at creation. Prompts can change or disappear while the request runs.
-        final String completionTool;
+        final String pollTool;
 
         Request(String owner, String host, int port, String username, ConnectionAudit connectionAudit,
-                InputAudit inputAudit, String completionTool) {
-            this.completionTool = completionTool;
+                InputAudit inputAudit, String pollTool) {
+            this.pollTool = pollTool;
             this.owner = owner;
             this.host = host;
             this.port = port;
@@ -500,6 +513,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 this.method = method;
                 this.prompts = method.equals(IniCommandGate.APPROVAL) ? List.copyOf(prompts)
                         : prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
+                if (provider != null) provider.prepareInteraction(id);
                 challenge = LocalAccessStore.randomToken();
                 response = answer = new CompletableFuture<>();
                 status = rounds++ == 0 ? "pending" : "additional_interaction_required";
@@ -554,6 +568,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     hostKeyFingerprint = presentedFingerprint;
                     hostKeyRejected = !hostKeyAccepted;
                 }
+                if (IniCommandGate.APPROVAL.equals(method) && "reject".equals(values.getFirst()))
+                    failureReason = "rejected";
                 status = "processing";
                 if (hostKeyAudit != null) {
                     try {
@@ -617,27 +633,20 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 values.put("failureReason", failureReason);
             }
             values.put("requestId", id);
-            if (completionTool != null && (awaiting() || "processing".equals(status)
-                    || ("authenticated".equals(status) && handle == null && shellResult == null))) {
-                values.put("completionTool", completionTool);
-                if ("authenticated".equals(status)) {
-                    values.put("message", "Call " + completionTool + " once with this requestId.");
-                }
-            }
             values.put("host", host);
             values.put("port", port);
             values.put("username", username);
             values.put("authenticationMethod", method);
             long expiresIn = Math.max(0, Duration.between(Instant.now(), deadline).toSeconds());
-            values.put("expiresIn", expiresIn);
-            if ((awaiting() || "processing".equals(status)) && expiresIn > 0) {
+            if (!executing) values.put("expiresIn", expiresIn);
+            if ((awaiting() || "processing".equals(status)) && (executing || expiresIn > 0)) {
                 values.put("pollAfterSeconds", 3);
             }
             if (awaiting()) {
                 if (provider != null) {
                     if (provider.preparesUrl(id) && provider.userUrl(id).isEmpty()) {
                         values.put("status", "processing");
-                        values.put("instructions", "Approval link pending. Poll ssh_auth_status automatically after pollAfterSeconds for the link. No user action is available yet.");
+                        values.put("instructions", "Approval link pending. Poll " + pollTool + " automatically after pollAfterSeconds for the link. No user action is available yet.");
                         return values;
                     }
                     String instruction = provider.userInstruction(id);
@@ -650,13 +659,42 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     }
                 }
                 values.put("message", "Show the user the approval link or instructions immediately. Only the user can approve. "
-                        + "Poll ssh_auth_status automatically at pollAfterSeconds intervals without waiting for a chat reply. "
-                        + "Stop on expiry, cancellation, failure or unavailable request. On authenticated, call " + completionTool + " once.");
-                if (input != null) values.put("message", "Show the secure input link. Never request input in chat. Poll ssh_auth_status until delivered or terminal failure, then check shell_process_status.");
+                        + "Poll " + pollTool + " automatically at pollAfterSeconds intervals without waiting for a chat reply. "
+                        + "Stop on expiry, cancellation, failure or unavailable request. The poll returns the final result.");
+                if (input != null) values.put("message", "Show the secure input link. Never request input in chat. Poll " + pollTool + " until completed or terminal failure, then check shell_process_status.");
             } else if ("processing".equals(status)) {
-                values.put("message", "The SSH operation is still running. Poll ssh_auth_status automatically after pollAfterSeconds while pending.");
+                values.put("message", "The SSH operation is still running. Poll " + pollTool + " automatically after pollAfterSeconds while pending.");
             }
             return values;
+        }
+
+        // The provider retains its internal challenge vocabulary. MCP exposes one
+        // operation envelope and never passes credentials or callbacks to callers.
+        synchronized Map<String, Object> snapshot() {
+            var result = publicStatus();
+            result.put("operationId", result.remove("requestId"));
+            result.put("pollTool", pollTool);
+            if (result.containsKey("authenticationUrl"))
+                result.put("interactionUrl", result.remove("authenticationUrl"));
+            if (awaiting() && !"processing".equals(result.get("status"))) {
+                result.put("status", input != null ? "awaiting_input" :
+                        pollTool.equals("ssh_operation_status") ? "pending_approval" : "interaction_required");
+            } else if ("authenticated".equals(status) || "delivered".equals(status)) {
+                result.put("status", "completed");
+                if (handle != null) result.put("sshHandle", handle);
+                if (shellResult != null) {
+                    if (Boolean.TRUE.equals(shellResult.get("commandFailed"))) result.put("status", "failed");
+                    result.put("result", shellResult.getOrDefault("commandResult", shellResult));
+                }
+            } else if ("rejected".equals(failureReason)) {
+                result.put("status", "rejected");
+            }
+            return result;
+        }
+
+        Map<String, Object> initialSnapshot() throws InterruptedException {
+            initial();
+            return snapshot();
         }
 
         synchronized Map<String, Object> initial() throws InterruptedException {
@@ -679,43 +717,34 @@ final class SshAuthenticationBroker implements AutoCloseable {
             return publicStatus();
         }
 
-        synchronized void finishShell(java.util.function.Function<HandleRegistry, Map<String, Object>> completion) {
-            if (!"processing".equals(status)) return;
-            shellCompletion = completion;
-            status = "authenticated";
-            notifyAll();
-        }
-
-        Map<String, Object> complete(HandleRegistry registry) {
-            RuntimeException completionFailure = null;
+        // Claim execution once on the worker. No polling path has access to this callback.
+        void finishShell(java.util.function.Supplier<Map<String, Object>> operation) {
             synchronized (this) {
-                if ("ssh_auth_complete".equals(completionTool) && handle == null && "authenticated".equals(status) && client != null) {
-                    handle = registry.registerSsh(client, owner);
-                    connectionAudit = null;
-                    client = null;
-                    transport = null;
+                if (!"processing".equals(status)) return;
+                if (!Instant.now().isBefore(deadline)) {
+                    fail("expired");
+                    return;
                 }
-                if ("ssh_approval_complete".equals(completionTool) && shellCompletion != null && "authenticated".equals(status)) {
-                    try {
-                        shellResult = shellCompletion.apply(registry);
-                        abort = null;
-                    } catch (RuntimeException failure) {
-                        completionFailure = failure;
-                    } finally {
-                        shellCompletion = null;
-                    }
-                }
+                executing = true;
             }
-            if (completionFailure != null) fail("failed");
+            Map<String, Object> result;
+            try {
+                result = java.util.Objects.requireNonNull(operation.get());
+            } catch (RuntimeException failure) {
+                synchronized (this) { executing = false; }
+                throw failure;
+            }
             synchronized (this) {
-                var result = publicStatus();
-                if (handle != null) result.put("sshHandle", handle);
-                if (shellResult != null) result.putAll(shellResult);
-                return result;
+                shellResult = result;
+                retainUntil = Instant.now().plusSeconds(30);
+                executing = false;
+                abort = null;
+                status = "authenticated";
+                notifyAll();
             }
         }
 
-        void finish(SshClient connected) {
+        void finish(SshClient connected, HandleRegistry registry) {
             boolean reject;
             synchronized (this) {
                 reject = !"processing".equals(status) || !connected.isAuthenticated();
@@ -739,6 +768,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
                         clearCandidate();
                     }
                     client = connected;
+                    handle = registry.registerSsh(connected, owner);
+                    client = null;
+                    connectionAudit = null;
+                    transport = null;
                     status = "authenticated";
                     notifyAll();
                 }
@@ -775,13 +808,13 @@ final class SshAuthenticationBroker implements AutoCloseable {
             String reason;
             String failureTrace;
             synchronized (this) {
-                if (handle != null || shellResult != null
+                if (executing || handle != null || shellResult != null
                         || !"processing".equals(status) && !"authenticated".equals(status) && !awaiting()) return;
                 status = state;
-                failureReason = reason = sshAttempt ? reasonFor(failure) : state.equals("cancelled")
+                failureReason = reason = "rejected".equals(failureReason) ? "rejected" : sshAttempt ? reasonFor(failure) : state.equals("cancelled")
                         ? "cancelled" : state.equals("expired") ? "expired" : "failed";
                 failureTrace = trace;
-                shellCompletion = null;
+
                 clearCandidate();
                 responseToCancel = response;
                 abortAction = abort;

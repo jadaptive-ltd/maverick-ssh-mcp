@@ -146,27 +146,29 @@ final class McpToolset {
         }
 
         spec.toolCall(tool("ssh_connect", sshConnectionGate == null
-                ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open."
-                : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open.",
+                ? "Open an SSH connection and return an sshHandle for ssh_exec, shell_open, or sftp_open. For pending connections show interactionUrl and poll ssh_connect_complete with operationId until the handle is available."
+                : "Open an allowed SSH destination and return an sshHandle for ssh_exec, shell_open, or sftp_open. For pending connections show interactionUrl and poll ssh_connect_complete with operationId until the handle is available.",
                 """
                 {"type":"object","required":["host","username"],"additionalProperties":false,"properties":{"host":{"description":"Saved SSH account alias, hostname or IP address permitted by the node.","type":"string"},"port":{"description":"SSH destination TCP port. Omit to use the saved alias port or 22 for a raw host.","type":"integer"},"username":{"description":"Remote account name.","type":"string"},"connectTimeoutMs":{"description":"Maximum time in milliseconds to connect, including interactive host key approval.","type":"integer","default":%d},"idleConnectionTimeoutSeconds":{"description":"Idle SSH connection timeout in seconds; leave omitted for the client default.","type":"integer","minimum":0},"confirm":{"description":"Explicitly confirm this connection when required by policy; defaults to false.","type":"boolean","default":false}}}
                 """.formatted(authentication == null ? 30_000 : 300_000)),
                 (exchange, request) -> runGatedSshConnect(toolGate, registry, exchange, audit, request,
                         (args, connectionAudit) -> sshConnect(args, registry, sshTeamService, sshConnectionGate,
                                 authentication, ownerOf(exchange), toolGate, connectionAudit)));
-        for (String operation : List.of("ssh_auth_status", "ssh_auth_complete", "ssh_approval_complete", "ssh_auth_cancel")) {
+        for (String operation : List.of("ssh_connect_complete", "ssh_operation_status",
+                "shell_process_input_complete", "ssh_operation_cancel")) {
             spec.toolCall(tool(operation,
                     switch (operation) {
-                        case "ssh_auth_status" -> "Read-only status check. Show any new approval link to the user. Automatically poll pending requests at pollAfterSeconds intervals without a chat reply. Stop on expiry or terminal status. When authenticated, call the returned completionTool once with requestId. Secure input ends at delivered and needs no completion.";
-                        case "ssh_auth_cancel" -> "Cancel a pending connection, operation approval or secure input by requestId. This can interrupt the associated shell.";
-                        case "ssh_auth_complete" -> "Register an already authenticated SSH connection from ssh_connect and return its sshHandle. Use only when ssh_auth_status reports authenticated and completionTool is ssh_auth_complete. Cannot approve accounts, trust keys, submit credentials or execute commands.";
-                        case "ssh_approval_complete" -> "Complete a user-approved operation on its original SSH session. May execute a command or SFTP operation, modify or delete remote data, or return a shell or process handle. Use only when authenticated and completionTool is ssh_approval_complete.";
+                        case "ssh_connect_complete" -> "Read SSH connection progress or the registered sshHandle. Never approves trust, connects or executes a command.";
+                        case "ssh_operation_status" -> "Read progress or the cached result of a deferred operation. Approval can start execution independently. Polling never starts or repeats execution.";
+                        case "shell_process_input_complete" -> "Read secure process input delivery status. Returns delivered without the submitted value. After delivery use shell_process_read and shell_process_status.";
+                        case "ssh_operation_cancel" -> "Cancel a pending operation by operationId. May interrupt its shell. Cannot undo execution already started.";
                         default -> throw new IllegalArgumentException(operation);
-                    },
+                    } + (operation.equals("ssh_operation_cancel") ? "" :
+                            " Show any new interactionUrl immediately. Poll the returned pollTool with operationId after pollAfterSeconds while pending. Stop on completed, failed, rejected, expired or cancelled. No separate completion call."),
                     """
-                    {"type":"object","required":["requestId"],"additionalProperties":false,"properties":{"requestId":{"description":"Opaque request identifier from the authentication provider.","type":"string"}}}
+                    {"type":"object","required":["operationId"],"additionalProperties":false,"properties":{"operationId":{"description":"Opaque operationId returned by the initiating tool.","type":"string"}}}
                     """),
-                    (exchange, request) -> authenticationResult(authentication, registry, ownerOf(exchange), operation,
+                    (exchange, request) -> operationResult(authentication, ownerOf(exchange), operation,
                             request.arguments()));
         }
 
@@ -266,7 +268,7 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Explicit secureInput=true starts an eligible single-line command on a fresh non-PTY exec channel (no inherited cwd); policy and a local authenticated user still control the one masked input line. Then use shell_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec", "Run a command in an existing shell and return a processHandle. Explicit secureInput=true starts an eligible single-line command on a fresh non-PTY exec channel (no inherited cwd); policy and a local authenticated user still control the one masked input line. Then use shell_process_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secureInput":{"description":"Explicitly request the isolated secure input channel and authenticated local approval. Policy may disable or restrict this capability.","type":"boolean","default":false},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
@@ -278,13 +280,13 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_execute_and_output")));
 
-        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Follow completionTool from ssh_auth_status. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Poll the returned pollTool with operationId. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec_with_password_prompt")));
 
-        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider. Follow completionTool from ssh_auth_status and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider. Poll the returned pollTool with operationId and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm opening the child shell when required by policy.","type":"boolean"}}}
                 """),
@@ -296,7 +298,7 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("shell_request_input", "Request one masked line from an authenticated user for a running secureInput process. Read the prompt with shell_process_read first. Put instructions and any sign-in URL from the command in displayFields. The user sees the full command and destination domains. Show only the returned approval URL. Never request secrets in chat. Poll ssh_auth_status until delivered or terminal failure. After delivery drain shell_process_read and check shell_process_status for the exit code. Exact echoes are redacted across output streams by default, or all post-input output is suppressed by policy.",
+        spec.toolCall(tool("shell_process_request_input", "Request one masked line from an authenticated user for a running secureInput process. Read the prompt with shell_process_read first. Put instructions and any sign-in URL from the command in displayFields. The user sees the full command and destination domains. Show only the returned approval URL. Never request secrets in chat. Poll shell_process_input_complete with operationId until delivered or terminal failure. After delivery drain shell_process_read and check shell_process_status for the exit code. Exact echoes are redacted across output streams by default, or all post-input output is suppressed by policy.",
                 """
                 {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
                   "processHandle":{"description":"Process handle for a running isolated secure-input command.","type":"string"},"title":{"description":"Optional title shown in the local input prompt.","type":"string","maxLength":100},
@@ -533,12 +535,11 @@ final class McpToolset {
                 }
                 return ok(sshConnectPayload(registry, admit(gate, target, connection), false, false, false));
             }
-            var request = broker.start(owner, destination, destinationPort, username, audit, interaction ->
+            var request = broker.start(registry, owner, destination, destinationPort, username, audit, interaction ->
                     admit(gate, target, MaverickSshAuthentication.connect(builder, destination, destinationPort,
                             target, teams, interaction, idleTimeout, audit)));
             if (audit instanceof ConnectionAuditAttempt attempt) attempt.deferred();
-            request.initial();
-            return ok(request.complete(registry));
+            return ok(request.initialSnapshot());
         } catch (ToolPermissionDenied denied) {
             return error(denied.getMessage());
         } catch (InterruptedException exception) {
@@ -562,20 +563,16 @@ final class McpToolset {
         return client;
     }
 
-    static McpSchema.CallToolResult authenticationResult(SshAuthenticationBroker broker,
-            HandleRegistry registry, String owner, String operation, Map<String, Object> args) {
-        if (broker == null || args == null || args.size() != 1 || !(args.get("requestId") instanceof String id)) {
-            return error("Authentication request unavailable.");
+    static McpSchema.CallToolResult operationResult(SshAuthenticationBroker broker, String owner, String operation, Map<String, Object> args) {
+        if (broker == null || args == null || args.size() != 1 || !(args.get("operationId") instanceof String id)) {
+            return error("Operation unavailable.");
         }
         var request = broker.get(id, owner);
-        if (request == null) return error("Authentication request unavailable.");
-        if (operation.equals("ssh_auth_cancel")) request.fail("cancelled");
-        else if (!operation.equals("ssh_auth_status")) {
-            if (!operation.equals(request.completionTool))
-                return error("Wrong completion tool. Check ssh_auth_status for the required completionTool.");
-            return ok(request.complete(registry));
-        }
-        return ok(request.publicStatus());
+        if (request == null) return error("Operation unavailable.");
+        if (operation.equals("ssh_operation_cancel")) request.fail("cancelled");
+        else if (!operation.equals(request.pollTool))
+            return error("Wrong poll tool. Use the pollTool returned by the initiating operation.");
+        return ok(request.snapshot());
     }
 
     private static void applyIdleConnectionTimeout(SshClientBuilder builder,
@@ -1242,8 +1239,8 @@ final class McpToolset {
         else if (process != null) {
             view.put("processHandle", process);
             var running = registry.process(process);
-            if (running != null && "authentication_required".equals(running.view(process, 0).get("status"))) {
-                view.put("status", "authentication_required");
+            if (running != null && "pending_approval".equals(running.view(process, 0).get("status"))) {
+                view.put("status", "pending_approval");
             }
         }
         return ok(view);
@@ -1354,7 +1351,7 @@ final class McpToolset {
                         if (child) {
                             var nested = pattern == null ? shell.su(command, prompt, matcher)
                                     : shell.su(command, prompt, pattern, matcher);
-                            return ignored -> registry.inSession(owner, () -> {
+                            return () -> registry.inSession(owner, () -> {
                                 String nestedHandle = registry.registerChildExpectShell(nested, handle, command);
                                 release.run();
                                 return Map.of("shellHandle", nestedHandle, "parentShellHandle", handle);
@@ -1364,14 +1361,13 @@ final class McpToolset {
                                 : shell.sudo(command, prompt, pattern, matcher);
                         attached.set(true);
                         process.start(running, used.getAndSet(null), close);
-                        return ignored -> Map.of("processHandle", processHandle);
+                        return () -> Map.of("processHandle", processHandle);
                     });
             if (!child) {
                 process.approval(request);
                 return ok(process.view(processHandle, 0));
             }
-            var initial = request.initial();
-            return ok("authenticated".equals(initial.get("status")) ? request.complete(registry) : initial);
+            return ok(request.initialSnapshot());
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             if (process != null) return ok(process.view(processHandle, 0));
@@ -1395,7 +1391,7 @@ final class McpToolset {
             var input = process.specification(args).requestedBy(source);
             var request = broker.startInput(owner, ssh.getHost(), ssh.getPort(), context.identity(),
                     ssh.getConnection().getHostKey().getFingerprint(), input, process, inputAudit);
-            return ok(request.initial());
+            return ok(request.initialSnapshot());
         } catch (Exception invalid) {
             return error("Secure input unavailable. Check the process, policy, display fields and links.");
         }
@@ -1998,7 +1994,7 @@ final class McpToolset {
 
     private static boolean isPendingConnectionGate(Map<?, ?> values) {
         if (Boolean.FALSE.equals(values.get("approved"))) return true;
-        return Set.of("authentication_required", "awaiting_user", "awaiting_approval", "pending",
+        return Set.of("interaction_required", "pending_approval", "awaiting_input", "authentication_required", "awaiting_user", "awaiting_approval", "pending",
                 "additional_interaction_required", "processing", "starting", "running")
                 .contains(String.valueOf(values.get("status")));
     }
@@ -2086,7 +2082,7 @@ final class McpToolset {
             java.util.function.Consumer<SshToolAudit> audit, McpSchema.CallToolRequest request, ToolExecutor executor) {
         String owner = ownerOf(exchange);
         String name = request.name();
-        if (audit == null || name.equals("ssh_connect") || name.startsWith("ssh_auth_")
+        if (audit == null || name.equals("ssh_connect") || name.startsWith("ssh_operation_")
                 || Set.of("shell_status", "shell_process_read", "shell_process_write", "shell_process_status").contains(name)
                 || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {
@@ -2194,7 +2190,7 @@ final class McpToolset {
                         || "rejected".equals(operationStatus));
         if (name.startsWith("shell_")) return failed ? "Failed" : "Success";
         return failed ? "Failed" : switch (operationStatus) {
-            case "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
+            case "interaction_required", "pending_approval", "awaiting_input", "authentication_required", "awaiting_user", "awaiting_approval" -> "Awaiting approval";
             case "processing", "starting", "running" -> "Started";
             default -> Boolean.FALSE.equals(values.get("approved")) ? "Awaiting approval" : "Success";
         };
@@ -2481,7 +2477,7 @@ final class McpToolset {
                     }
                     if (!approved) instruction = "Rule must match the pending command. " + instruction;
                 }
-                return ignored -> {
+                return () -> registry.inSession(owner, () -> {
                     java.util.function.Supplier<McpSchema.CallToolResult> operation = () -> {
                         if (!registry.handlesBelongTo(args, owner)
                                 || registry.executionContext(args).filter(context::equals).isEmpty()) {
@@ -2496,7 +2492,7 @@ final class McpToolset {
                                 return error("The approved SFTP path is unavailable.");
                             }
                         }
-                        return registry.inSession(owner, () -> executor.execute(args));
+                        return executor.execute(args);
                     };
                     var result = registry.terminalHandle(args) == null ? operation.get()
                             : registry.useTerminal(args, operation, () -> error("The approved terminal is unavailable."));
@@ -2506,9 +2502,9 @@ final class McpToolset {
                             : result.content().stream().filter(McpSchema.TextContent.class::isInstance)
                                     .map(McpSchema.TextContent.class::cast).map(McpSchema.TextContent::text).toList());
                     return completion;
-                };
+                });
             });
-            return ok(request.initial());
+            return ok(request.initialSnapshot());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return error("Command approval was interrupted.");

@@ -93,8 +93,8 @@ public final class HandleRegistry implements Closeable {
     }
 
     ManagedShellProcess process(String id) {
-        purgeProcesses();
-        return id == null ? null : processes.get(id);
+        var process = id == null ? null : processes.get(id);
+        return process != null && !process.expired() ? process : null;
     }
 
     String activeProcess(String terminal) {

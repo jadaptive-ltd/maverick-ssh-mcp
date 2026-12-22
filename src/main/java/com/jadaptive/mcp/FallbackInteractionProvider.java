@@ -78,7 +78,13 @@ final class FallbackInteractionProvider implements InteractionProvider {
     }
 
     private InteractionProvider selected(String id) {
-        return remote(id) ? alternative : local;
+        return Boolean.TRUE.equals(routes.get(id)) ? alternative : local;
+    }
+
+    @Override
+    public void prepareInteraction(String id) {
+        remote(id);
+        selected(id).prepareInteraction(id);
     }
 
     @Override

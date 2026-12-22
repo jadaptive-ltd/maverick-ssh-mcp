@@ -125,7 +125,7 @@ class IniCommandGateTest {
                         var response = interaction.request(IniCommandGate.APPROVAL, List.of(
                                 "Approve systemctl restart nginx", "Edited rule"));
                         if (!gate.approve(target, command, response)) throw new IllegalStateException();
-                        return registry -> Map.of("invocation", invocations.incrementAndGet());
+                        return () -> Map.of("invocation", invocations.incrementAndGet());
                     });
             assertEquals("authentication_required", request.initial().get("status"));
             assertNull(broker.get(request.id, "other"));
@@ -141,16 +141,78 @@ class IniCommandGateTest {
             assertEquals("authenticated", request.initial().get("status"));
             assertTrue(check(gate, target, "systemctl restart nginx").isEmpty());
             var owner = "bridge:prf_" + "a".repeat(64);
-            var args = Map.<String, Object>of("requestId", request.id);
-            assertEquals("ssh_approval_complete", request.publicStatus().get("completionTool"));
-            assertTrue(McpToolset.authenticationResult(broker, handles, owner, "ssh_auth_complete", args).isError());
-            assertTrue(McpToolset.authenticationResult(broker, handles, "other", "ssh_approval_complete", args).isError());
-            assertEquals(0, invocations.get());
-            assertFalse(Boolean.TRUE.equals(McpToolset.authenticationResult(
-                    broker, handles, owner, "ssh_approval_complete", args).isError()));
+            var args = Map.<String, Object>of("operationId", request.id);
+            assertEquals("ssh_operation_status", request.snapshot().get("pollTool"));
+            assertTrue(McpToolset.operationResult(broker, owner, "ssh_connect_complete", args).isError());
+            assertTrue(McpToolset.operationResult(broker, "other", "ssh_operation_status", args).isError());
+            assertEquals(1, invocations.get(), "Approval executes without a poll");
+            assertFalse(Boolean.TRUE.equals(McpToolset.operationResult(
+                    broker, owner, "ssh_operation_status", args).isError()));
             assertEquals(1, invocations.get());
-            assertFalse(request.publicStatus().containsKey("completionTool"));
-            assertEquals(1, request.complete(handles).get("invocation"));
+            assertEquals("completed", request.snapshot().get("status"));
+            assertEquals(1, ((Map<?,?>)request.snapshot().get("result")).get("invocation"));
+        }
+    }
+
+    @Test
+    void approvedWorkRunsOnceWithoutPollingAndPollsNeverBlockOnIt() throws Exception {
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var runs = new java.util.concurrent.atomic.AtomicInteger();
+        try (var broker = new SshAuthenticationBroker(java.time.Duration.ofSeconds(10))) {
+            var request = broker.startShellWithResult("owner", "test.invalid", 22, "dev", "key", null, interaction -> {
+                interaction.request("command-password", List.of("Approve"));
+                return () -> {
+                    runs.incrementAndGet();
+                    started.countDown();
+                    try { assertTrue(release.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
+                    catch (InterruptedException interrupted) { throw new IllegalStateException(interrupted); }
+                    return Map.of("exitCode", 0);
+                };
+            });
+            assertEquals("pending_approval", request.initialSnapshot().get("status"));
+            assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of("yes")));
+            assertTrue(started.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            try {
+                assertEquals("processing", request.snapshot().get("status"));
+                assertFalse(request.snapshot().containsKey("result"));
+            } finally { release.countDown(); }
+            var result = AuthenticationWait.ready(request::snapshot);
+            assertEquals("completed", result.get("status"));
+            assertEquals(Map.of("exitCode", 0), result.get("result"));
+            assertEquals(result.get("result"), request.snapshot().get("result"));
+            assertEquals(1, runs.get());
+        }
+    }
+
+    @Test
+    void cancellationAndRejectionNeverRunDeferredWork() throws Exception {
+        try (var broker = new SshAuthenticationBroker(java.time.Duration.ofSeconds(10))) {
+            var runs = new java.util.concurrent.atomic.AtomicInteger();
+            for (boolean cancel : List.of(true, false)) {
+                var request = broker.startShellWithResult("owner", "test.invalid", 22, "dev", "key", null,
+                        interaction -> {
+                            var answer = interaction.request(IniCommandGate.APPROVAL, List.of("Approve", "Rule"));
+                            if ("reject".equals(answer.getFirst())) throw new IllegalArgumentException();
+                            return () -> Map.of("count", runs.incrementAndGet());
+                        });
+                var pending = request.initialSnapshot();
+                assertEquals("pending_approval", pending.get("status"));
+                var args = Map.of("operationId", pending.get("operationId"));
+                var challenge = request.interactiveChallenge().challengeId();
+                if (cancel) {
+                    assertTrue(McpToolset.operationResult(broker, "other", "ssh_operation_cancel", args).isError());
+                    assertTrue(request.awaiting());
+                    McpToolset.operationResult(broker, "owner", "ssh_operation_cancel", args);
+                } else {
+                    assertTrue(request.answer(challenge, List.of("reject", "")));
+                }
+                var terminal = AuthenticationWait.ready(request::snapshot);
+                assertEquals(cancel ? "cancelled" : "rejected", terminal.get("status"));
+                assertFalse(request.answer(challenge, List.of("once", "")));
+                assertFalse(request.snapshot().containsKey("result"));
+                assertEquals(0, runs.get());
+            }
         }
     }
 

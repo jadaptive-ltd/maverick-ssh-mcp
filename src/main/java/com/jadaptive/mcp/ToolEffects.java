@@ -8,11 +8,12 @@ final class ToolEffects {
 
     static ToolAnnotations annotations(String name) {
         return switch (name) {
-            case "get_version", "sshteam_status", "cmdintelligence_status", "ssh_status", "ssh_auth_status",
+            case "get_version", "sshteam_status", "cmdintelligence_status", "ssh_status", "ssh_operation_status",
+                    "ssh_connect_complete", "shell_process_input_complete",
                     "shell_status", "shell_process_status", "socket_status", "tunnel_status",
                     "sftp_pwd" -> hints(true, false, false);
             case "sftp_ls", "sftp_stat", "sftp_file_read" -> hints(true, false, true);
-            case "ssh_auth_cancel", "ssh_close", "shell_close", "shell_process_cancel",
+            case "ssh_operation_cancel", "ssh_close", "shell_close", "shell_process_cancel",
                     "socket_close", "socket_listen_close", "tunnel_close", "sftp_close",
                     "sftp_file_close" -> hints(false, true, false);
             case "ssh_connect", "shell_open", "sftp_open", "sftp_cd", "sftp_mkdir",
@@ -22,10 +23,8 @@ final class ToolEffects {
             // Reads drain the process buffer. They cannot be replayed.
             case "shell_process_read" -> hints(false, false, false);
             case "socket_read", "socket_set_options" -> hints(false, false, true);
-            // Registering a previously authenticated client only changes the local handle registry.
-            case "ssh_auth_complete" -> hints(false, false, false);
-            case "ssh_approval_complete", "ssh_exec", "shell_exec", "shell_execute_and_output",
-                    "shell_exec_with_password_prompt", "shell_open_child", "shell_process_write", "shell_request_input",
+            case "ssh_exec", "shell_exec", "shell_execute_and_output",
+                    "shell_exec_with_password_prompt", "shell_open_child", "shell_process_write", "shell_process_request_input",
                     "sftp_rmdir", "sftp_rm", "sftp_rename", "sftp_chmod", "sftp_chown",
                     "sftp_file_open", "sftp_file_write", "sshteam_revoke_device", "cmdintelligence_deregister",
                     "socket_write", "scp_copy_to", "scp_copy_from" -> hints(false, true, true);
