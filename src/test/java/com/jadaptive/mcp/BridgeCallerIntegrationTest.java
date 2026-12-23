@@ -91,6 +91,7 @@ class BridgeCallerIntegrationTest {
             var opened = audits.stream().filter(event -> "ssh_connect".equals(event.event())).findFirst()
                     .orElseThrow();
             assertConnectionContext(opened.context());
+            assertEquals(new SshToolAudit.Actor("1", "Alice", "a@b"), opened.actor());
             denied("bridge", BOB, "ssh_operation_cancel", request);
             denied("direct", ALICE, "ssh_connect_complete", request);
             denied("bridge", null, "ssh_connect_complete", request);
@@ -113,6 +114,7 @@ class BridgeCallerIntegrationTest {
             var authentication = audits.stream().filter(event -> "ssh_authentication".equals(event.event()))
                     .filter(event -> "method password".equals(event.context()))
                     .findFirst().orElseThrow();
+            assertEquals(opened.actor(), authentication.actor());
             assertEquals("Success", authentication.status());
             assertEquals("method password", authentication.context());
             assertFalse(audits.toString().contains("test-password"));
@@ -156,6 +158,7 @@ class BridgeCallerIntegrationTest {
             assertEquals(opened.sourceIp(), disconnected.sourceIp());
             assertEquals(opened.transport(), disconnected.transport());
             assertEquals(opened.target(), disconnected.target());
+            assertEquals(opened.actor(), disconnected.actor());
             assertDisconnectContext(disconnected.context());
             assertEquals(0, audits.stream().filter(event -> "ssh_host_key".equals(event.event())).count());
             assertTrue(audits.stream().filter(event -> "ssh_connect".equals(event.event()))
@@ -337,6 +340,7 @@ class BridgeCallerIntegrationTest {
 
     private McpSchema.CallToolResult call(String token, String caller, String tool, Map<String,Object> args) {
         var request = HttpRequest.newBuilder().header("Authorization", "Bearer " + token);
+        if (ALICE.equals(caller)) request.header("X-Jadaptive-Audit", "MQ.QWxpY2U.YUBi");
         if (caller != null) request.header("X-Jadaptive-Caller", caller);
         var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + port)
                 .endpoint("/mcp").requestBuilder(request).build();

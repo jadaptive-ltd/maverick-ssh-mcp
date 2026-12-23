@@ -1972,7 +1972,7 @@ final class McpToolset {
         source = client == null ? "" : client.name();
         sourceIp = ip == null ? "" : ip.toString();
         transport = bridge ? "Bridge" : "Direct";
-        var attempt = new ConnectionAuditAttempt(audit, source, sourceIp, transport, target);
+        var attempt = new ConnectionAuditAttempt(audit, source, sourceIp, transport, target, actorOf(exchange));
         McpSchema.CallToolResult result;
         try {
             result = runGated(toolGate, registry, ownerOf(exchange), request,
@@ -1999,6 +1999,12 @@ final class McpToolset {
                 .contains(String.valueOf(values.get("status")));
     }
 
+    private static SshToolAudit.Actor actorOf(io.modelcontextprotocol.server.McpSyncServerExchange exchange) {
+        var context = exchange.transportContext();
+        return context != null && context.get(McpRuntime.AUDIT_ACTOR) instanceof SshToolAudit.Actor actor
+                ? actor : null;
+    }
+
     private static final class ConnectionAuditAttempt implements SshAuthenticationBroker.ConnectionAudit {
         private final java.util.function.Consumer<SshToolAudit> audit;
         private final String source;
@@ -2009,8 +2015,12 @@ final class McpToolset {
                 new java.util.concurrent.atomic.AtomicBoolean();
         private volatile boolean deferred;
 
+        private final SshToolAudit.Actor actor;
+        public SshToolAudit.Actor actor() { return actor; }
+
         private ConnectionAuditAttempt(java.util.function.Consumer<SshToolAudit> audit, String source,
-                String sourceIp, String transport, String target) {
+                String sourceIp, String transport, String target, SshToolAudit.Actor actor) {
+            this.actor = actor;
             this.audit = audit;
             this.source = source;
             this.sourceIp = sourceIp;
@@ -2067,7 +2077,7 @@ final class McpToolset {
 
         private SshToolAudit emit(String eventName, String status, String context, Integer exitCode) {
             var event = new SshToolAudit(java.time.Instant.now(), source, sourceIp, transport,
-                    eventName, context, target, status, exitCode);
+                    eventName, context, target, status, exitCode, actor);
             try {
                 audit.accept(event);
             } catch (RuntimeException ignored) {
@@ -2135,7 +2145,7 @@ final class McpToolset {
             var client = exchange.getClientInfo();
             var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
                     ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                    name, context, destination.orElse("Unknown"), status, exit);
+                    name, context, destination.orElse("Unknown"), status, exit, actorOf(exchange));
             if (name.equals("sftp_file_open") && values.get("sftpFileHandle") instanceof String id) {
                 registry.sftpFile(id).ifPresent(file -> file.auditClose(event, audit));
             }
@@ -2169,7 +2179,7 @@ final class McpToolset {
         var client = exchange.getClientInfo();
         var inputAudit = new ShellInputAudit(audit, client == null ? "" : client.name(),
                 ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                destination.orElse("Unknown"));
+                destination.orElse("Unknown"), actorOf(exchange));
         McpSchema.CallToolResult result = null;
         try {
             result = runGated(toolGate, registry, owner, request,
@@ -2209,6 +2219,13 @@ final class McpToolset {
 
         ShellInputAudit(java.util.function.Consumer<SshToolAudit> audit, String source, String sourceIp,
                 String transport, String target) {
+            this(audit, source, sourceIp, transport, target, null);
+        }
+
+        private final SshToolAudit.Actor actor;
+        ShellInputAudit(java.util.function.Consumer<SshToolAudit> audit, String source, String sourceIp,
+                String transport, String target, SshToolAudit.Actor actor) {
+            this.actor = actor;
             this.audit = audit;
             this.source = source;
             this.sourceIp = sourceIp;
@@ -2245,7 +2262,7 @@ final class McpToolset {
         private void emit(String event, String status) {
             try {
                 audit.accept(new SshToolAudit(java.time.Instant.now(), source, sourceIp, transport,
-                        event, "", target, status, null));
+                        event, "", target, status, null, actor));
             } catch (RuntimeException ignored) {
                 // Audit reporting must not change the interaction result.
             }
@@ -2288,7 +2305,7 @@ final class McpToolset {
             try {
                 audit.accept(new SshToolAudit(disconnectedAt, opened.source(), opened.sourceIp(),
                         opened.transport(), "ssh_disconnected", context, opened.target(),
-                        future.isSuccess() ? "Success" : "Failed", null));
+                        future.isSuccess() ? "Success" : "Failed", null, opened.actor()));
             } catch (RuntimeException ignored) {
                 // Keep disconnect completion independent of audit reporting.
             }

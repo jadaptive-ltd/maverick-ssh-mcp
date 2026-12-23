@@ -59,7 +59,8 @@ final class MaverickSshAuthentication {
         com.sshtools.common.knownhosts.HostKeyVerification verification;
         if (target != null && target.trust() != null) {
             verification = target.trust().verifier((algorithm, fingerprint) ->
-                    interaction != null && interaction.approveAccount(algorithm, fingerprint));
+                    interaction != null && interaction.approveAccount(algorithm, fingerprint),
+                    audit == null ? null : audit.actor());
         } else {
             String knownHostsPath = System.getProperty("maverick.auth.known-hosts");
             var knownHosts = new InteractiveHostKeys(

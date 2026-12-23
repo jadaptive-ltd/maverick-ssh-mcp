@@ -21,6 +21,10 @@ public interface SshConnectionGate {
     @FunctionalInterface
     interface Trust {
         com.sshtools.common.knownhosts.HostKeyVerification verifier(Approval approval);
+        default com.sshtools.common.knownhosts.HostKeyVerification verifier(
+                Approval approval, SshToolAudit.Actor actor) {
+            return verifier(approval);
+        }
     }
 
     record Target(String host, int port, String password, String privateKey, String passphrase, Trust trust) {

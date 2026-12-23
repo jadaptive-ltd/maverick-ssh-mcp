@@ -45,7 +45,7 @@ final class AuditedSftpFile implements Closeable {
     synchronized void auditClose(SshToolAudit opened, Consumer<SshToolAudit> audit) {
         onClose = () -> audit.accept(new SshToolAudit(Instant.now(), opened.source(),
                 opened.sourceIp(), opened.transport(), "sftp_file_close", summary(),
-                opened.target(), "Success", null));
+                opened.target(), "Success", null, opened.actor()));
     }
 
     @Override

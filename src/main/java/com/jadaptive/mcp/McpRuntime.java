@@ -70,6 +70,7 @@ public final class McpRuntime implements AutoCloseable {
     }
     private Predicate<String> additionalBearerTokenValidator;
     private boolean trustBridgeCaller;
+    static final String AUDIT_ACTOR = McpRuntime.class.getName() + ".actor";
     static final String BRIDGE_CALLER = McpRuntime.class.getName() + ".caller";
     private ScopedMcpBearerTokens directTokens;
     private SshAuthenticationBroker authentication;
@@ -261,6 +262,7 @@ public final class McpRuntime implements AutoCloseable {
         return HttpServletStreamableServerTransportProvider.builder()
                 .jsonMapper(mcpJsonMapper).mcpEndpoint(normalizedEndpoint())
                 .contextExtractor(request -> io.modelcontextprotocol.common.McpTransportContext.create(java.util.Map.of(
+                        AUDIT_ACTOR, Objects.requireNonNullElse(request.getAttribute(AUDIT_ACTOR), ""),
                         BRIDGE_CALLER, Objects.toString(request.getAttribute(BRIDGE_CALLER), ""),
                         AUDIT_SOURCE_IP, request.getRemoteAddr(),
                         AUDIT_BRIDGE, Boolean.TRUE.equals(request.getAttribute(AUDIT_BRIDGE)))))
@@ -518,6 +520,11 @@ public final class McpRuntime implements AutoCloseable {
                 return;
             }
 
+            // Shared credentials identify the access mechanism, never an individual member.
+            if (staticTokenAccepted || oauthTokenAccepted) {
+                request.setAttribute(AUDIT_ACTOR, new SshToolAudit.Actor("",
+                        staticTokenAccepted ? "Direct token" : "Local OAuth", ""));
+            }
             if (additionalTokenAccepted) {
                 request.setAttribute(AUDIT_BRIDGE, true);
                 var callers = httpRequest.getHeaders("X-Jadaptive-Caller");
@@ -528,6 +535,16 @@ public final class McpRuntime implements AutoCloseable {
                         return;
                     }
                     request.setAttribute(BRIDGE_CALLER, caller);
+                    var actors = httpRequest.getHeaders("X-Jadaptive-Audit");
+                    try {
+                        var actor = actors.hasMoreElements() ? SshToolAudit.Actor.decode(actors.nextElement())
+                                : new SshToolAudit.Actor(caller, "", "");
+                        if (actors.hasMoreElements()) throw new IllegalArgumentException();
+                        request.setAttribute(AUDIT_ACTOR, actor);
+                    } catch (IllegalArgumentException malformed) {
+                        httpResponse.sendError(HttpServletResponse.SC_BAD_REQUEST);
+                        return;
+                    }
                 }
             }
             chain.doFilter(request, response);

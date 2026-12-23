@@ -51,6 +51,7 @@ final class ScopedMcpBearerTokens implements AutoCloseable {
             throws IOException, ServletException {
         Endpoint endpoint = resolve(bearer);
         if (endpoint == null) return false;
+        request.setAttribute(McpRuntime.AUDIT_ACTOR, new SshToolAudit.Actor("", "Direct token", ""));
         endpoint.transport().service(request, response);
         return true;
     }

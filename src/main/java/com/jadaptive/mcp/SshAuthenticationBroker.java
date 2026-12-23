@@ -36,6 +36,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
     }
 
     interface ConnectionAudit {
+        default SshToolAudit.Actor actor() { return null; }
         default void hostKeyDecision(boolean accepted) {}
         default void hostKeyDecision(boolean accepted, String fingerprint) {
             hostKeyDecision(accepted);
