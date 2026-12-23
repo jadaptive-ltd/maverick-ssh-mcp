@@ -390,7 +390,13 @@ public final class McpRuntime implements AutoCloseable {
                 debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, sshAudit, restrictedToolset && !scoped);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
-                .instructions("Maverick Synergy MCP server. Use ssh_exec for a stateless command or shell_open for an interactive terminal. Use shell_exec with its shellHandle, then shell_process_read with the returned processHandle. Use sftp_open with an sshHandle before calling tools that require an sftpHandle."
+                .instructions("Maverick Synergy MCP server. Prefer persistent shells for related commands, especially development, repository investigation, builds, testing, deployment and system administration."
+                        + " Use shell_open once and reuse its shellHandle. Working directories, exported environment variables and shell settings persist between commands."
+                        + " Configure the environment once. Avoid repeating directory changes, environment setup or identical command prefixes."
+                        + " Prefer shell_execute_and_output for commands requiring no interaction. Use shell_exec for asynchronous or interactive commands, then shell_process_read with the returned processHandle."
+                        + " Reserve ssh_exec for isolated commands or independent execution environments."
+                        + " Open additional shells for independent environments or concurrent work. Use shell_close when finished."
+                        + " Use sftp_open with an sshHandle before calling tools that require an sftpHandle."
                         + " If a tool returns operationId and pollAfterSeconds, show any new interactionUrl immediately."
                         + " Poll only the returned pollTool with operationId at that interval until completed, rejected,"
                         + " failed, cancelled or expired. Approval continues work automatically. Never repeat the original"
