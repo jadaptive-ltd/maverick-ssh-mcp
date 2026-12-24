@@ -24,16 +24,17 @@ final class ManagedShellProcess {
     private Integer exitCode;
     private long ended;
     private boolean truncated;
-    interface Dedicated {
+    interface ProcessStreams {
         java.io.InputStream stdout();
         java.io.InputStream stderr();
         java.io.OutputStream stdin();
         boolean isClosed();
         int exitCode();
+        default Charset charset() { return StandardCharsets.UTF_8; }
         default boolean disconnected() { return false; }
         void close();
     }
-    private Dedicated dedicated;
+    private ProcessStreams streams;
     private String command;
     private SshAuthenticationBroker.Request input;
     private boolean delivered;
@@ -43,33 +44,54 @@ final class ManagedShellProcess {
     private StreamOutput stderrFilter;
     private StreamOutput mergedFilter;
 
-    // A dedicated exec channel has no parent command interpreter to receive late stdin.
-    void startDedicated(SessionChannelNG channel, String command, java.util.function.BooleanSupplier connected) throws IOException {
-        startDedicated(new Dedicated() {
-            public java.io.InputStream stdout() { return channel.getInputStream(); }
-            public java.io.InputStream stderr() { return channel.getStderrStream(); }
-            public java.io.OutputStream stdin() { return channel.getOutputStream(); }
-            public boolean isClosed() { return channel.isClosed(); }
-            public int exitCode() { return channel.getExitCode(); }
-            public boolean disconnected() { return !connected.getAsBoolean(); }
-            public void close() { channel.close(); }
-        }, command);
+    private Runnable closeOnAbort;
+    private boolean cancelling;
+
+    // Capture the command when it starts. Never trust a later tool argument to identify it.
+    void startCommand(ShellProcess value, String command, Runnable closeTerminal) throws IOException {
+        var shell = value.getShell();
+        var charset = Charset.forName(shell.getCharacterEncoding());
+        var stdin = value.getOutputStream();
+        var stdout = new java.io.FilterInputStream(value.getInputStream()) {
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, len);
+                value.clearOutput();
+                return n;
+            }
+        };
+        synchronized (this) {
+            if (ended != 0) return;
+            process = value;
+            closeOnAbort = closeTerminal;
+            startStreams(new ProcessStreams() {
+                public java.io.InputStream stdout() { return stdout; }
+                public java.io.InputStream stderr() { return java.io.InputStream.nullInputStream(); }
+                public java.io.OutputStream stdin() { return stdin; }
+                public boolean isClosed() { return !value.isActive() || shell.isClosed(); }
+                public boolean disconnected() { return shell.isClosed(); }
+                public int exitCode() { return value.getExitCode(); }
+                public Charset charset() { return charset; }
+                // The parent terminal is reusable after normal EOF.
+                public void close() {}
+            }, command);
+        }
     }
 
     synchronized boolean acceptsSecureInput() {
-        return dedicated != null && ended == 0 && !dedicated.isClosed() && !delivered && input == null;
+        return streams != null && ended == 0 && !cancelling && !streams.isClosed()
+                && input == null && ShellInput.allowed(command);
     }
 
-    void startDedicated(Dedicated channel, String command) throws IOException {
-        startDedicated(channel, command, ShellInput.outputPolicy());
+    void startStreams(ProcessStreams channel, String command) throws IOException {
+        startStreams(channel, command, ShellInput.outputPolicy());
     }
 
-    void startDedicated(Dedicated channel, String command, ShellInput.OutputPolicy outputPolicy) {
+    void startStreams(ProcessStreams channel, String command, ShellInput.OutputPolicy outputPolicy) {
         final StreamOutput stdout;
         final StreamOutput stderr;
         synchronized (this) {
             if (ended != 0) throw new IllegalStateException("Process closed");
-            dedicated = channel;
+            streams = channel;
             this.command = command;
             inputOutputPolicy = outputPolicy;
             mergedFilter = new StreamOutput(outputPolicy, null);
@@ -77,22 +99,22 @@ final class ManagedShellProcess {
             stderrFilter = stderr = new StreamOutput(outputPolicy, mergedFilter);
             state = "running";
         }
-        var err = Thread.startVirtualThread(() -> drain(channel.stderr(), stderr));
+        var err = Thread.startVirtualThread(() -> drain(channel.stderr(), stderr, channel.charset()));
         Thread.startVirtualThread(() -> {
             try {
-                drain(channel.stdout(), stdout);
+                drain(channel.stdout(), stdout, channel.charset());
                 err.join();
                 while (active() && !channel.isClosed()) Thread.sleep(20);
                 finish("exited", channel.exitCode());
             } catch (Exception failure) {
-                finish("failed", null);
+                abort("failed");
             }
         });
     }
 
-    private void drain(java.io.InputStream stream, StreamOutput filter) {
+    private void drain(java.io.InputStream stream, StreamOutput filter, Charset charset) {
         try {
-            var reader = new InputStreamReader(stream, StandardCharsets.UTF_8);
+            var reader = new InputStreamReader(stream, charset);
             char[] data = new char[4096];
             for (int n; (n = reader.read(data)) != -1;) {
                 synchronized (this) {
@@ -102,7 +124,7 @@ final class ManagedShellProcess {
             synchronized (this) {
                 filter.end();
             }
-        } catch (IOException failure) { finish("failed", null); }
+        } catch (IOException failure) { abort("failed"); }
     }
 
     synchronized ShellInput specification(Map<String,Object> args) {
@@ -117,7 +139,7 @@ final class ManagedShellProcess {
     }
 
     synchronized void deliver(SshAuthenticationBroker.Request request, String value, ShellInput.Eol eol) throws IOException {
-        if (ended != 0 || dedicated == null || dedicated.isClosed() || input != request || delivered)
+        if (ended != 0 || streams == null || streams.isClosed() || input != request || cancelling)
             throw new IOException("Input request no longer active");
         if (value.isEmpty() || value.codePointCount(0, value.length()) > 512
                 || value.codePoints().anyMatch(cp -> Character.isISOControl(cp)
@@ -125,13 +147,16 @@ final class ManagedShellProcess {
                     || Character.getType(cp) == Character.PARAGRAPH_SEPARATOR
                     || Character.getType(cp) == Character.SURROGATE))
             throw new IOException("Expected single-line input");
-        byte[] bytes = (value + eol.suffix).getBytes(StandardCharsets.UTF_8);
+        if (!streams.charset().newEncoder().canEncode(value))
+            throw new IOException("Input cannot be represented on this terminal");
+        byte[] bytes = (value + eol.suffix).getBytes(streams.charset());
         try {
             stdoutFilter.activate(value);
             stderrFilter.activate(value);
             mergedFilter.activate(value);
             suppress = inputOutputPolicy == ShellInput.OutputPolicy.SUPPRESS;
-            var stdin = dedicated.stdin();
+            var stdin = streams.stdin();
+            if (streams.isClosed()) throw new IOException("Process exited before delivery");
             stdin.write(bytes);
             stdin.flush();
             delivered = true;
@@ -141,7 +166,22 @@ final class ManagedShellProcess {
         }
     }
 
-    void cancelInput() { finish("cancelled", null); }
+    void cancelInput() { abort("cancelled"); }
+
+    private void abort(String result) {
+        Runnable close;
+        synchronized (this) {
+            if (ended != 0 || cancelling) return;
+            cancelling = true;
+            close = closeOnAbort;
+        }
+        // Never return a terminal still waiting for an answer to the caller.
+        try {
+            if (close != null) close.run();
+        } finally {
+            finish(result, null);
+        }
+    }
 
 
     ManagedShellProcess(String shellHandle, String terminal, Runnable release) {
@@ -199,7 +239,8 @@ final class ManagedShellProcess {
         private final ShellInput.OutputPolicy policy;
         private final StreamOutput downstream;
         private final StringBuilder pending = new StringBuilder();
-        private char[] literal;
+        private final java.util.List<char[]> literals = new java.util.ArrayList<>();
+        private boolean closed;
 
         private StreamOutput(ShellInput.OutputPolicy policy, StreamOutput downstream) {
             this.policy = policy;
@@ -207,11 +248,12 @@ final class ManagedShellProcess {
         }
 
         private void activate(String value) {
-            literal = value.toCharArray();
+            if (!closed && policy == ShellInput.OutputPolicy.REDACT) literals.add(value.toCharArray());
         }
 
         private void append(char[] data, int count) {
-            if (literal == null) {
+            if (suppress || closed || ended != 0) return;
+            if (literals.isEmpty()) {
                 ManagedShellProcess.this.append(new String(data, 0, count));
                 return;
             }
@@ -221,12 +263,13 @@ final class ManagedShellProcess {
         }
 
         private void end() {
-            if (literal != null && policy == ShellInput.OutputPolicy.REDACT) flush(true);
+            if (!literals.isEmpty() && policy == ShellInput.OutputPolicy.REDACT) flush(true);
             clear();
         }
 
         private void append(String data) {
-            if (literal == null) {
+            if (suppress || closed || ended != 0) return;
+            if (literals.isEmpty()) {
                 ManagedShellProcess.this.append(data);
                 return;
             }
@@ -236,27 +279,29 @@ final class ManagedShellProcess {
         }
 
         private void flush(boolean endOfStream) {
-            int match;
-            while ((match = matchIndex()) >= 0) {
-                emit(pending.substring(0, match));
+            int pos = 0;
+            scan: while (pos < pending.length()) {
+                int longest = 0;
+                for (char[] literal : literals) {
+                    int k = 0;
+                    while (k < literal.length && pos + k < pending.length()
+                            && literal[k] == pending.charAt(pos + k)) k++;
+                    if (k == literal.length) longest = Math.max(longest, k);
+                    else if (!endOfStream && pos + k == pending.length()) break scan;
+                }
+                if (longest == 0) {
+                    pos++;
+                    continue;
+                }
+                emit(pending.substring(0, pos));
                 emitMarker("[redacted]");
-                discard(match + literal.length);
+                discard(pos + longest);
+                pos = 0;
             }
-            int safe = endOfStream ? pending.length() : pending.length() - prefixSuffixLength();
-            if (safe > 0) {
-                emit(pending.substring(0, safe));
-                discard(safe);
+            if (pos > 0) {
+                emit(pending.substring(0, pos));
+                discard(pos);
             }
-        }
-
-        private int prefixSuffixLength() {
-            int length = Math.min(pending.length(), literal.length - 1);
-            for (; length > 0; length--) {
-                int index = 0;
-                while (index < length && pending.charAt(pending.length() - length + index) == literal[index]) index++;
-                if (index == length) return length;
-            }
-            return 0;
         }
 
         private void emit(String data) {
@@ -266,26 +311,17 @@ final class ManagedShellProcess {
         }
 
         private void emitMarker(String marker) {
-            if (downstream != null && downstream.literal != null
+            if (downstream != null && !downstream.literals.isEmpty()
                     && downstream.policy == ShellInput.OutputPolicy.REDACT) {
                 downstream.flush(true);
             }
             ManagedShellProcess.this.append(marker);
         }
 
-        private int matchIndex() {
-            if (literal.length == 0 || pending.length() < literal.length) return -1;
-            for (int start = 0; start <= pending.length() - literal.length; start++) {
-                int offset = 0;
-                while (offset < literal.length && pending.charAt(start + offset) == literal[offset]) offset++;
-                if (offset == literal.length) return start;
-            }
-            return -1;
-        }
-
         private void clear() {
-            if (literal != null) java.util.Arrays.fill(literal, '\0');
-            literal = null;
+            closed = true;
+            for (var literal : literals) java.util.Arrays.fill(literal, '\0');
+            literals.clear();
             discard(pending.length());
         }
 
@@ -297,9 +333,7 @@ final class ManagedShellProcess {
 
     private synchronized void append(String data) {
         if (ended != 0) return;
-        if (dedicated != null) {
-            if (suppress) return;
-        }
+        if (suppress) return;
         int overflow = output.length() + data.length() - OUTPUT_LIMIT;
         if (overflow > 0) {
             output.delete(0, overflow);
@@ -311,13 +345,14 @@ final class ManagedShellProcess {
     synchronized void finish(String result, Integer code) {
         if (ended != 0) return;
         if (mergedFilter != null) mergedFilter.end();
+        closeOnAbort = null;
         state = result;
         exitCode = code;
         ended = System.nanoTime();
         process = null;
-        if (dedicated != null) {
-            var channel = dedicated;
-            dedicated = null;
+        if (streams != null) {
+            var channel = streams;
+            streams = null;
             var pending = input;
             input = null;
             if (stdoutFilter != null) stdoutFilter.clear();
@@ -380,7 +415,6 @@ final class ManagedShellProcess {
             result.put("status", status);
             result.put("active", ended == 0);
             if (command != null) {
-                result.put("secureInput", true);
                 result.put("inputDelivered", delivered);
                 result.put("outputSuppressed", suppress);
             }
@@ -401,7 +435,8 @@ final class ManagedShellProcess {
     }
 
     synchronized boolean interrupt() {
-        if (dedicated != null) {
+        if (input != null) cancelling = true;
+        if (streams != null && process == null) {
             finish("cancelled", null);
             return true;
         }
@@ -417,7 +452,7 @@ final class ManagedShellProcess {
     }
 
     synchronized boolean write(String input, boolean newline) throws IOException {
-        if (process == null || !process.isActive()) return false;
+        if (this.input != null || cancelling || process == null || !process.isActive()) return false;
         var shell = process.getShell();
         var out = process.getOutputStream();
         out.write((input + (newline ? shell.getNewline() : ""))

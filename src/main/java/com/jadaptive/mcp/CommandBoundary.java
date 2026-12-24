@@ -88,7 +88,7 @@ final class CommandBoundary {
         if ("shell_process_request_input".equals(toolName)) {
             var process = registry.process(stringValue(args, "processHandle"));
             if (process == null || !process.acceptsSecureInput())
-                return Optional.of("Only a dedicated secure input command can receive a response.");
+                return Optional.of("Secure Relay requires a running command eligible for input with no other input request pending.");
         }
         if ("shell_process_write".equals(toolName)) {
             return Optional.of("Interactive process input is unavailable while command mediation is active.");

@@ -24,7 +24,7 @@ class ManagedShellProcessSecureStreamTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         String secret = "very-secret-token";
         try (var broker = broker()) {
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             deliver(broker, process, secret);
 
             channel.echo.write("progress immediately visible\n".getBytes(StandardCharsets.UTF_8));
@@ -41,7 +41,7 @@ class ManagedShellProcessSecureStreamTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         String secret = "abcdefghij";
         try (var broker = broker()) {
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             deliver(broker, process, secret);
 
             channel.echo.write("abcde".getBytes(StandardCharsets.UTF_8));
@@ -64,7 +64,7 @@ class ManagedShellProcessSecureStreamTest {
         var channel = new Channel();
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         try (var broker = broker()) {
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             deliver(broker, process, "redacted");
 
             channel.echo.write("redacted".getBytes(StandardCharsets.UTF_8));
@@ -84,7 +84,7 @@ class ManagedShellProcessSecureStreamTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         String secret = "abcdefghij";
         try (var broker = broker()) {
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             deliver(broker, process, secret);
 
             channel.echo.write("abc".getBytes(StandardCharsets.UTF_8));
@@ -109,6 +109,116 @@ class ManagedShellProcessSecureStreamTest {
             public AutoCloseable start(Requests requests) { return () -> {}; }
         });
         return broker;
+    }
+
+    @Test void relayOnExistingShellSupportsTwoPromptsAndPreservesState() throws Exception {
+        try (var session = new Session(); var broker = broker()) {
+            var process = session.start("export RELAY_TEST=kept; printf 'First?'; read x; printf 'Second?'; read y; printf '%s:%s' \"$x\" \"$y\"; unset x y");
+            until(process, "First?");
+            deliver(broker, process, "first-private");
+            until(process, "Second?");
+            deliver(broker, process, "next-private");
+            process.await(3000);
+            var view = process.view("p", 8192);
+            assertEquals(0, view.get("exitCode"));
+            assertTrue(view.get("output").toString().contains("[redacted]:[redacted]"));
+            assertFalse(view.toString().contains("private"));
+            assertFalse(process.acceptsSecureInput());
+            var second = session.start("echo $RELAY_TEST");
+            second.await(3000);
+            assertTrue(second.view("p", 8192).get("output").toString().contains("kept"));
+        }
+    }
+
+    @Test void processExitInvalidatesOutstandingRequestBeforeTerminalReuse() throws Exception {
+        try (var session = new Session(); var broker = broker()) {
+            var process = session.start("printf 'Waiting'; sleep 1");
+            until(process, "Waiting");
+            var request = broker.startInput("session", "host", 22, "user", "fingerprint",
+                    process.specification(Map.of()), process);
+            assertEquals("authentication_required", AuthenticationWait.ready(request).get("status"));
+            String challenge = request.interactiveChallenge().challengeId();
+            assertFalse(process.write("competing", true));
+            assertFalse(process.acceptsSecureInput());
+            process.await(3000);
+            assertFalse(process.active());
+            var next = session.start("printf 'New?'; read x; echo \"$x\"");
+            until(next, "New?");
+            assertThrows(IOException.class, () -> process.deliver(request, "late", ShellInput.Eol.LF));
+            assertFalse(request.answer(challenge, List.of("late")));
+            assertTrue(next.write("ordinary", true));
+            next.await(3000);
+            assertTrue(next.view("p", 8192).get("output").toString().contains("ordinary"));
+        }
+    }
+
+    @Test void terminalEchoAndCommandEchoAreBothRedacted() throws Exception {
+        try (var session = new Session(true); var broker = broker()) {
+            var process = session.start("stty echo; printf 'Prompt?'; read answer; echo \"$answer\"; unset answer");
+            until(process, "Prompt?");
+            deliver(broker, process, "temporary-value");
+            process.await(5000);
+            var result = process.view("p", 8192);
+            assertEquals(0, result.get("exitCode"));
+            String output = result.get("output").toString();
+            assertFalse(output.contains("temporary-value"));
+            assertTrue(output.indexOf("[redacted]") >= 0 && output.indexOf("[redacted]") < output.lastIndexOf("[redacted]"));
+        }
+    }
+
+    @Test void rejectionStopsWaitingProcess() throws Exception {
+        try (var session = new Session(); var broker = broker()) {
+            var process = session.start("printf 'Waiting'; read x");
+            until(process, "Waiting");
+            var request = broker.startInput("session", "host", 22, "user", "fingerprint",
+                    process.specification(Map.of()), process);
+            AuthenticationWait.ready(request);
+            request.fail("cancelled");
+            process.await(3000);
+            assertFalse(process.active());
+            assertFalse(process.acceptsSecureInput());
+            assertTrue(session.terminal.waitFor(3, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void until(ManagedShellProcess process, String prompt) throws Exception {
+        var text = new StringBuilder();
+        for (int i = 0; i < 300; i++) {
+            text.append(process.view("p", 8192).get("output"));
+            if (text.indexOf(prompt) >= 0) return;
+            Thread.sleep(10);
+        }
+        fail("Missing prompt " + prompt);
+    }
+
+    private static class Session implements AutoCloseable {
+        final Process terminal;
+        final com.sshtools.client.shell.ExpectShell shell;
+        Session() throws Exception { this(false); }
+        Session(boolean pty) throws Exception {
+            org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/bin/sh")));
+            var builder = new ProcessBuilder("/bin/sh");
+            if (pty) {
+                org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.isExecutable(java.nio.file.Path.of("/usr/bin/script")));
+                builder = System.getProperty("os.name").startsWith("Mac")
+                        ? new ProcessBuilder("/usr/bin/script", "-q", "/dev/null", "/bin/sh", "-i")
+                        : new ProcessBuilder("/usr/bin/script", "-qec", "/bin/sh -i", "/dev/null");
+            }
+            terminal = builder.redirectErrorStream(true).start();
+            shell = com.sshtools.client.shell.ExpectShell.ExpectShellBuilder.create()
+                    .withOS(com.sshtools.client.shell.ExpectShell.OS.LINUX)
+                    .withInput(terminal.getInputStream())
+                    .withOutput(new java.io.FilterOutputStream(terminal.getOutputStream()) {
+                        @Override public void write(int b) throws IOException { out.write(b == '\r' ? '\n' : b); }
+                    }).withoutDetectSettings().build();
+        }
+        ManagedShellProcess start(String command) throws Exception {
+            var process = new ManagedShellProcess("shell", "terminal", () -> {});
+            process.startCommand(shell.executeCommand(command, false, false), command, this::close);
+            terminal.getOutputStream().flush();
+            return process;
+        }
+        public void close() { terminal.destroyForcibly(); }
     }
 
     private static void deliver(SshAuthenticationBroker broker, ManagedShellProcess process, String secret)
@@ -143,7 +253,7 @@ class ManagedShellProcessSecureStreamTest {
         return accumulated.toString();
     }
 
-    private static final class Channel implements ManagedShellProcess.Dedicated {
+    private static final class Channel implements ManagedShellProcess.ProcessStreams {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         final EofInputStream stdout = new EofInputStream();
         final EofInputStream stderr = new EofInputStream();

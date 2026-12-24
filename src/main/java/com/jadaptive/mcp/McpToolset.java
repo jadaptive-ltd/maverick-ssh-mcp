@@ -179,7 +179,7 @@ final class McpToolset {
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshStatus(args, registry)));
 
         spec.toolCall(tool("ssh_exec",
-                "Execute a single, independent command using an SSH exec request and return its output and exit code. Each invocation is stateless. Working directories, environment variables and shell settings are not retained. For related commands or repeated environment setup, prefer shell_open followed by shell_execute_and_output. Commands may modify or delete data.",
+                "Use only for a command that specifically requires an isolated, stateless SSH exec channel. Default to shell_open and shell_exec instead, even for a single command. ssh_exec has no process handle, Secure Relay, interactive input or persistent working directory. Commands may modify or delete data.",
                 """
                 {"type":"object","required":["sshHandle","command"],"properties":{"sshHandle":{"description":"SSH session handle returned by ssh_connect.","type":"string"},"command":{"description":"Command to execute. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"timeoutMs":{"description":"Maximum execution time in milliseconds; defaults to 30000.","type":"integer","default":30000},"charset":{"description":"Character encoding used to decode command output; defaults to UTF-8.","type":"string","default":"UTF-8"}}}
                 """),
@@ -250,7 +250,7 @@ final class McpToolset {
                             args -> closeResult("socketlistener", registry.closeSocketListener(stringArg(args, "socketListenerHandle", true)))));
         }
 
-        spec.toolCall(tool("shell_open", "Open a persistent SSH shell for related commands. Working directories, exported environment variables and shell settings persist between commands. Reuse the returned shellHandle throughout a workflow to avoid repeated setup. Use shell_execute_and_output for synchronous commands, shell_exec for asynchronous or interactive commands, or shell_open_child for a nested shell.",
+        spec.toolCall(tool("shell_open", "Open a persistent SSH terminal. Reuse the shellHandle with shell_exec for commands and shell_open_child for nested shells. Working directory, exports and shell settings persist.",
                 """
                 {"type":"object","required":["sshHandle"],"additionalProperties":false,"properties":{"sshHandle":{"description":"SSH session handle returned by ssh_connect.","type":"string"},"term":{"description":"Terminal type requested for the PTY; defaults to xterm.","type":"string"},"cols":{"description":"Initial terminal width in columns; defaults to 120.","type":"integer"},"rows":{"description":"Initial terminal height in rows; defaults to 40.","type":"integer"},"timeoutMs":{"description":"Maximum time in milliseconds to open and initialize the terminal channel; defaults to 30000.","type":"integer"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"encoding":{"description":"Character encoding for shell output; omit to use the shell library default.","type":"string"},"os":{"description":"Remote OS hint for shell detection, for example LINUX, WINDOWS or DARWIN (macOS).","type":"string"},"detectSettings":{"description":"Detect remote shell and operating-system settings during startup; defaults to true.","type":"boolean"},"startupTimeoutSeconds":{"description":"Maximum shell-settings detection time in seconds; defaults to 30.","type":"integer"},"confirm":{"description":"Explicitly confirm a gated shell-open operation when required by policy.","type":"boolean"}}}
                 """),
@@ -268,13 +268,13 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> closeManagedShell(args, registry)));
 
-        spec.toolCall(tool("shell_exec", "Start a command in an existing persistent shell and return a processHandle immediately. Use for long-running, interactive or asynchronous commands. For commands that simply require output and completion status, prefer shell_execute_and_output. Explicit secureInput=true starts an eligible single-line command on a fresh non-PTY exec channel (no inherited cwd); policy and a local authenticated user still control the one masked input line. Then use shell_process_request_input. Use shell_process_read to read output and shell_process_write to answer ordinary prompts. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_exec", "Default way to run commands. Reuse the existing shellHandle and its working directory and environment. Read the returned processHandle with shell_process_read. Whenever a running command needs user input, use shell_process_request_input on that handle. No advance selection or restart is needed. Use shell_process_write only for non-sensitive automation. Never include credentials in commands. Commands may modify or delete data.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secureInput":{"description":"Explicitly request the isolated secure input channel and authenticated local approval. Policy may disable or restrict this capability.","type":"boolean","default":false},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec")));
 
-        spec.toolCall(tool("shell_execute_and_output", "Execute a command in an existing persistent shell and return its output and exit code. Prefer this tool for most commands in an established shell, including repository operations, builds, testing and deployment. The command inherits the shell's working directory and environment. If the wait timeout expires, monitor the returned processHandle using shell_process_read. Commands can modify or delete remote data. Never include secrets.",
+        spec.toolCall(tool("shell_execute_and_output", "Execute a command in an existing persistent shell and return its output and exit code. Use only for known non-interactive commands when a blocking wait is wanted. Otherwise prefer shell_exec. The command inherits the shell's working directory and environment. If the wait timeout expires, monitor the returned processHandle using shell_process_read. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"timeoutMs":{"description":"Milliseconds to wait for completion before returning a processHandle; defaults to 30000.","type":"integer","minimum":1,"maximum":60000},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
@@ -298,10 +298,10 @@ final class McpToolset {
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_read")));
 
-        spec.toolCall(tool("shell_process_request_input", "Request one masked line from an authenticated user for a running secureInput process. Read the prompt with shell_process_read first. Put instructions and any sign-in URL from the command in displayFields. The user sees the full command and destination domains. Show only the returned approval URL. Never request secrets in chat. Poll shell_process_input_complete with operationId until delivered or terminal failure. After delivery drain shell_process_read and check shell_process_status for the exit code. Exact echoes are redacted across output streams by default, or all post-input output is suppressed by policy.",
+        spec.toolCall(tool("shell_process_request_input", "Use Secure Relay whenever a running shell_exec process needs a value from the user. Request one masked line per prompt without restarting the command. Read the prompt with shell_process_read first. Put instructions and any sign-in URL from the command in displayFields. The user sees the full command and destination domains. Show only the returned approval URL. Never request secrets in chat. Poll shell_process_input_complete with operationId until delivered or terminal failure. After delivery drain shell_process_read and check shell_process_status for the exit code. Exact echoes are redacted across output streams by default, or all post-input output is suppressed by policy.",
                 """
                 {"type":"object","required":["processHandle"],"additionalProperties":false,"properties":{
-                  "processHandle":{"description":"Process handle for a running isolated secure-input command.","type":"string"},"title":{"description":"Optional title shown in the local input prompt.","type":"string","maxLength":100},
+                  "processHandle":{"description":"Handle of the live shell_exec process waiting for input.","type":"string"},"title":{"description":"Optional title shown in the local input prompt.","type":"string","maxLength":100},
                   "description":{"description":"Optional explanation shown in the local input prompt; the requesting client is identified separately.","type":"string","maxLength":512},"inputLabel":{"description":"Optional label for the single line collected in the local input prompt.","type":"string","maxLength":100},
                   "links":{"description":"Optional HTTPS links with DNS hostnames to display in the prompt; cannot be combined with displayFields. MAVERICK_INPUT_LINK_HOSTS restricts hosts when configured.","type":"array","maxItems":3,"items":{"type":"object","required":["label","url"],"additionalProperties":false,
                     "properties":{"label":{"description":"Human-readable label for the link.","type":"string","maxLength":80},"url":{"description":"HTTPS URL with a DNS hostname and no userinfo; its host must pass the optional configured allowlist.","type":"string","maxLength":4096}}}},
@@ -315,7 +315,7 @@ final class McpToolset {
                 (exchange, request) -> runGatedInput(toolGate, registry, exchange, audit, request,
                         authentication));
 
-        spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use the authentication provider for password requests. Servers with command mediation disable interactive process input.",
+        spec.toolCall(tool("shell_process_write", "Send non-secret text that can trigger changes or deletion in a running command using its processHandle. Use shell_process_request_input for any input from the user. Servers with command mediation disable interactive process input.",
                 """
                 {"type":"object","required":["processHandle","data"],"additionalProperties":false,"properties":{"processHandle":{"description":"Handle of the process started by shell_exec, shell_exec_with_password_prompt or shell_execute_and_output.","type":"string"},"data":{"description":"Non-secret single line of text to send to the running process.","type":"string"},"appendNewline":{"description":"Send a newline after the input, which may submit it immediately.","type":"boolean","default":true},"confirm":{"description":"Explicitly confirm writing process input when required by policy.","type":"boolean"}}}
                 """),
@@ -1287,14 +1287,8 @@ final class McpToolset {
         if ((child || withPassword) && (broker == null || ssh == null || context.identity() == null)) {
             return error("A verified SSH connection and local interaction provider are required.");
         }
-        if (args.containsKey("secureInput") && !(args.get("secureInput") instanceof Boolean)) {
-            return error("secureInput must be a boolean.");
-        }
-        boolean isolated = operation.equals("shell_exec") && Boolean.TRUE.equals(args.get("secureInput"));
-        if (isolated && (broker == null || ssh == null || registry.nestedExpectShell(handle)
-                || !ShellInput.allowed(command))) {
-            return error("Secure input is unavailable for this command policy, shell or interaction provider.");
-        }
+        if (operation.equals("shell_exec") && !Set.of("shellHandle", "cmd", "confirm").containsAll(args.keySet()))
+            return error("Use shell_exec with shellHandle and cmd, then shell_process_request_input if needed.");
         Runnable release = registry.reserveElevation(terminal);
         Runnable close = () -> {
             try { registry.closeShell(terminal); } finally { release.run(); }
@@ -1308,21 +1302,8 @@ final class McpToolset {
             return error("Shell process capacity reached.");
         }
         try {
-            if (isolated) {
-                SessionChannelNG channel = ssh.openSessionChannel(30_000, false);
-                try {
-                    if (!channel.executeCommand(command).waitFor(30_000).isDoneAndSuccess())
-                        throw new IOException("Exec channel failed");
-                    process.startDedicated(channel, command, ssh::isConnected);
-                } catch (Exception failed) {
-                    channel.close();
-                    process.finish("failed", null);
-                    return error("Could not start isolated command.");
-                }
-                return ok(process.view(processHandle, 0));
-            }
             if (!child && !withPassword) {
-                process.start(shell.executeCommand(command, false, false), null, close);
+                process.startCommand(shell.executeCommand(command, false, false), command, close);
                 if (blocking) process.await(timeout);
                 return ok(process.view(processHandle, blocking && !process.active() ? 65_536 : 0));
             }
@@ -1384,7 +1365,7 @@ final class McpToolset {
         var process = registry.process(stringArg(args, "processHandle", true));
         var context = registry.executionContext(args).orElse(null);
         if (process == null || broker == null || owner == null || context == null || context.identity() == null
-                || context.sshHandle() == null) return error("A live secureInput process is required.");
+                || context.sshHandle() == null) return error("Secure Relay requires a live shell process, verified SSH session and interaction provider.");
         var ssh = registry.ssh(context.sshHandle()).orElse(null);
         if (ssh == null || !ssh.isAuthenticated()) return error("SSH session unavailable.");
         try {

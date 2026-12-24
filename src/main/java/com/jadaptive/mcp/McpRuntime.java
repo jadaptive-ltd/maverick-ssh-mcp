@@ -392,11 +392,10 @@ public final class McpRuntime implements AutoCloseable {
                 debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, sshAudit, restrictedToolset && !scoped);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
-                .instructions("Maverick Synergy MCP server. Prefer persistent shells for related commands, especially development, repository investigation, builds, testing, deployment and system administration."
-                        + " Use shell_open once and reuse its shellHandle. Working directories, exported environment variables and shell settings persist between commands."
-                        + " Configure the environment once. Avoid repeating directory changes, environment setup or identical command prefixes."
-                        + " Prefer shell_execute_and_output for commands requiring no interaction. Use shell_exec for asynchronous or interactive commands, then shell_process_read with the returned processHandle."
-                        + " Reserve ssh_exec for isolated commands or independent execution environments."
+                .instructions("Maverick Synergy MCP server. Default to shell_open and shell_exec. Reuse the shellHandle to retain working directory, environment and shell settings."
+                        + " Read prompts and results using shell_process_read. Whenever the process needs user input, use shell_process_request_input on that same handle."
+                        + " Put instructions and any sign-in URL in displayFields. Show only the Secure Relay interaction link. Never ask for secrets in chat or send the user to a terminal when Relay can handle the prompt."
+                        + " Use shell_execute_and_output only for a blocking non-interactive command. Use ssh_exec only when isolation from the persistent shell is specifically required."
                         + " Open additional shells for independent environments or concurrent work. Use shell_close when finished."
                         + " Use sftp_open with an sshHandle before calling tools that require an sftpHandle."
                         + " If a tool returns operationId and pollAfterSeconds, show any new interactionUrl immediately."

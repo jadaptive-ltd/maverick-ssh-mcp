@@ -222,11 +222,15 @@ ExpectShell methods in `StandardGatedTool` are retained for compatibility, but t
 
 ### Secure interactive input
 
-Set `secureInput: true` explicitly in `shell_exec` to start an eligible command
-in a separate SSH exec channel without a PTY. It is not supported on a nested
-shell. The command starts in the remote user's default environment,
-independently of the open terminal, and must satisfy the same command gate and
-4,096-code-point boundary as other commands.
+Start with `shell_open` and reuse the handle with `shell_exec`. The command
+runs in the current shell, including its working directory and environment.
+Use `ssh_exec` only when a separate, stateless SSH command is specifically
+needed. It cannot accept input after starting.
+
+Whenever a running command needs a value from the user, use Secure Relay
+on its existing process handle. Each prompt requires a new approval.
+No launch flag or command restart is necessary. The same flow works for
+a process still running after a `shell_execute_and_output` timeout.
 
 Read the prompt with `shell_process_read`. Pass any sign-in URL and instructions in `displayFields` to `shell_process_request_input` with the returned `processHandle`. Show the user only the returned link to the
 interaction page. It shows the SSH destination and full command. Check both
@@ -251,7 +255,7 @@ Poll `shell_process_input_complete` using the operation ID. After `delivered: tr
 protection before writing to stdin:
 
 - `MAVERICK_INPUT_OUTPUT=redact` (the default) performs exact literal
-  redaction across stdout and stderr, including chunk-split or repeated
+  redaction of each submitted line in terminal output, including split or repeated
   echoes, before output is retained or returned by polling.
 - `MAVERICK_INPUT_OUTPUT=suppress` withholds both output streams after
   submission. The alias `strict` has the same effect, and an unknown
@@ -260,8 +264,12 @@ protection before writing to stdin:
 Non-secret output and process status remain available. Redaction is literal:
 it cannot recognize transformed, encoded, delimiter-inserted, or otherwise
 derived versions of a value. Suppression is therefore preferable
-when any echo transformation is possible. Cancellation and expiry close the
-dedicated channel. Ordinary terminals cannot receive secure responses.
+when any echo transformation is possible. Rejecting or letting an input request expire closes the waiting terminal.
+If the process exits before approval, the request is invalidated. Verify the
+current prompt and avoid submitting to a command about to time out. Terminal
+input is shared with the remote shell. Completion detection cannot retract
+bytes already in transit. Exact echo filtering protects MCP output only,
+not shell history, debug logs or other recording on the remote host.
 
 `MAVERICK_INPUT_POLICY` controls command eligibility:
 

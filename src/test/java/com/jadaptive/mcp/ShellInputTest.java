@@ -15,7 +15,7 @@ class ShellInputTest {
     static final String URL = "https://auth.example.test/oauth2/auth?client_id=test&state=x";
     static final String COMMAND = "read-token --account demo";
 
-    static class Channel implements ManagedShellProcess.Dedicated {
+    static class Channel implements ManagedShellProcess.ProcessStreams {
         final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         final PipedInputStream stdout = new PipedInputStream();
         final PipedInputStream stderr = new PipedInputStream();
@@ -158,7 +158,7 @@ class ShellInputTest {
                     public String name() { return "test"; }
                     public AutoCloseable start(Requests requests) { return () -> {}; }
                 });
-                process.startDedicated(channel, COMMAND);
+                process.startStreams(channel, COMMAND);
                 var request = broker.startInput("owner", "host", 22, "user", "fp",
                         ShellInput.parse(Map.of(), COMMAND), process);
                 request.initial();
@@ -185,7 +185,7 @@ class ShellInputTest {
             try (var broker = new SshAuthenticationBroker(
                     outcome.equals("expired") ? Duration.ofMillis(500) : Duration.ofSeconds(2))) {
                 broker.setInteractionProvider(testProvider());
-                process.startDedicated(channel, COMMAND);
+                process.startStreams(channel, COMMAND);
                 var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                         process.specification(Map.of()), process, audit);
                 assertEquals(List.of("shell_input_requested"), events.stream().map(SshToolAudit::event).toList());
@@ -239,7 +239,7 @@ class ShellInputTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
             broker.setInteractionProvider(testProvider());
-            process.startDedicated(channel, "mock-input-script");
+            process.startStreams(channel, "mock-input-script");
             channel.echo.write("Enter access token: ".getBytes(StandardCharsets.UTF_8));
             channel.echo.flush();
             assertEquals("Enter access token: ", awaitOutput(process, "access token"));
@@ -277,7 +277,7 @@ class ShellInputTest {
                     public AutoCloseable start(Requests requests) { return () -> {}; }
                 };
                 broker.setInteractionProvider(provider);
-                process.startDedicated(channel, COMMAND);
+                process.startStreams(channel, COMMAND);
                 channel.echo.write((URL + "\n").getBytes(StandardCharsets.UTF_8));
                 channel.echo.flush();
                 while (process.view("p", 4096).get("output").toString().isEmpty()) Thread.sleep(10);
@@ -324,7 +324,7 @@ class ShellInputTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
             broker.setInteractionProvider(testProvider());
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                     process.specification(Map.of()), process);
             request.initial();
@@ -358,7 +358,7 @@ class ShellInputTest {
             var process = new ManagedShellProcess("shell", "terminal", () -> {});
             try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
                 broker.setInteractionProvider(testProvider());
-                process.startDedicated(channel, "read-token", ShellInput.outputPolicy(mode));
+                process.startStreams(channel, "read-token", ShellInput.outputPolicy(mode));
                 channel.echo.write("visible-before\n".getBytes(StandardCharsets.UTF_8));
                 channel.echo.flush();
                 String before = awaitOutput(process, "visible-before");
@@ -384,7 +384,7 @@ class ShellInputTest {
         var process = new ManagedShellProcess("shell", "terminal", () -> {});
         try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
             broker.setInteractionProvider(testProvider());
-            process.startDedicated(channel, "read-token", ShellInput.OutputPolicy.REDACT);
+            process.startStreams(channel, "read-token", ShellInput.OutputPolicy.REDACT);
             var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                     process.specification(Map.of()), process);
             request.initial();
@@ -407,7 +407,7 @@ class ShellInputTest {
             var process = new ManagedShellProcess("shell", "terminal", () -> {});
             try (var broker = new SshAuthenticationBroker(Duration.ofSeconds(20))) {
                 broker.setInteractionProvider(testProvider());
-                process.startDedicated(channel, "read-token");
+                process.startStreams(channel, "read-token");
                 var request = broker.startInput("session", "host", 22, "user", "fingerprint",
                         process.specification(Map.of()), process);
                 request.initial();
