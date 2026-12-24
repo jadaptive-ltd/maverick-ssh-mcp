@@ -9,7 +9,13 @@ import java.time.Instant;
  */
 public record SshToolAudit(
         Instant time, String source, String sourceIp, String transport,
-        String event, String context, String target, String status, Integer exitCode, Actor actor) {
+        String event, String context, String target, String status, Integer exitCode, Actor actor,
+        String executionId) {
+    public SshToolAudit(Instant time, String source, String sourceIp, String transport,
+            String event, String context, String target, String status, Integer exitCode, Actor actor) {
+        this(time, source, sourceIp, transport, event, context, target, status, exitCode, actor, null);
+    }
+
     public SshToolAudit(Instant time, String source, String sourceIp, String transport,
             String event, String context, String target, String status, Integer exitCode) {
         this(time, source, sourceIp, transport, event, context, target, status, exitCode, null);

@@ -21,6 +21,20 @@ public interface ToolGate {
         return verify(tool, parameters);
     }
 
+    /** Trusted gate-only access. Never pass user or model text as a probe. */
+    @FunctionalInterface
+    interface Probe {
+        String read(String command) throws Exception;
+    }
+
+    record Assessment(String event, String status, String detail, String reference) {}
+
+    default Optional<String> verify(GatedTool tool, Map<String, Object> parameters,
+            Optional<ExecutionContext> context, Probe probe, java.util.function.Consumer<Assessment> audit)
+            throws ToolPermissionDenied {
+        return verify(tool, parameters, context);
+    }
+
     /**
      * Whether MCP must enforce the persistent-shell command boundary (no raw interactive shell input,
      * single-line persistent-shell commands, no control characters or completion-marker literals).

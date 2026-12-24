@@ -2091,8 +2091,19 @@ final class McpToolset {
             // Context is optional for audit reporting.
         }
         McpSchema.CallToolResult result = null;
+        String[] reference = {null};
         try {
-            result = runGated(toolGate, registry, owner, request, executor);
+            var target = destination;
+            result = runGated(toolGate, registry, owner, request, executor, assessment -> {
+                if (assessment.reference() != null) reference[0] = assessment.reference();
+                var transport = exchange.transportContext();
+                var client = exchange.getClientInfo();
+                Object ip = transport == null ? null : transport.get(McpRuntime.AUDIT_SOURCE_IP);
+                boolean bridge = transport != null && Boolean.TRUE.equals(transport.get(McpRuntime.AUDIT_BRIDGE));
+                audit.accept(new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
+                        ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct", assessment.event(),
+                        assessment.detail(), target.orElse("Unknown"), assessment.status(), null, actorOf(exchange), reference[0]));
+            });
             return result;
         } finally {
             // Successful file transfers are accounted for by the handle. Keep denied/failed attempts.
@@ -2104,14 +2115,14 @@ final class McpToolset {
                         default -> false;
                     };
             if (!summarized) {
-                reportToolAudit(exchange, audit, registry, name, context, destination, result);
+                reportToolAudit(exchange, audit, registry, name, context, destination, result, reference[0]);
             }
         }
     }
 
     private static void reportToolAudit(io.modelcontextprotocol.server.McpSyncServerExchange exchange,
             java.util.function.Consumer<SshToolAudit> audit, HandleRegistry registry, String name,
-            String context, Optional<String> destination, McpSchema.CallToolResult result) {
+            String context, Optional<String> destination, McpSchema.CallToolResult result, String executionId) {
         try {
             var values = result != null && result.structuredContent() instanceof Map<?, ?> map
                     ? map : Map.of();
@@ -2126,7 +2137,7 @@ final class McpToolset {
             var client = exchange.getClientInfo();
             var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
                     ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                    name, context, destination.orElse("Unknown"), status, exit, actorOf(exchange));
+                    name, context, destination.orElse("Unknown"), status, exit, actorOf(exchange), executionId);
             if (name.equals("sftp_file_open") && values.get("sftpFileHandle") instanceof String id) {
                 registry.sftpFile(id).ifPresent(file -> file.auditClose(event, audit));
             }
@@ -2324,6 +2335,12 @@ final class McpToolset {
 
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
             String owner, McpSchema.CallToolRequest request, ToolExecutor executor) {
+        return runGated(toolGate, registry, owner, request, executor, ignored -> {});
+    }
+
+    private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
+            String owner, McpSchema.CallToolRequest request, ToolExecutor executor,
+            java.util.function.Consumer<ToolGate.Assessment> audit) {
         // Immutable snapshot: the gate assesses exactly what the executor receives.
         Map<String, Object> args = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(toolArgs(request)));
         String toolName = request.name();
@@ -2345,6 +2362,18 @@ final class McpToolset {
             return error("Unknown gated tool: " + toolName);
         }
 
+        if (toolGate.enforcesCommandBoundary() && toolName.startsWith("shell_")
+                && args.containsKey("cmd") && registry.terminalHandle(args) != null) {
+            // Keep the terminal stable from inspection through dispatch. useTerminal is reentrant.
+            return registry.useTerminal(args, () -> verifyAndRun(toolGate, registry, owner, executor,
+                    audit, args, toolName, gatedTool), () -> error("The terminal is busy or a nested shell is active."));
+        }
+        return verifyAndRun(toolGate, registry, owner, executor, audit, args, toolName, gatedTool);
+    }
+
+    private static McpSchema.CallToolResult verifyAndRun(ToolGate toolGate, HandleRegistry registry, String owner,
+            ToolExecutor executor, java.util.function.Consumer<ToolGate.Assessment> audit,
+            Map<String, Object> args, String toolName, Optional<StandardGatedTool> gatedTool) {
         try {
             if (toolGate.enforcesCommandBoundary()) {
                 Optional<String> violation = CommandBoundary.check(toolName, args, registry);
@@ -2357,7 +2386,15 @@ final class McpToolset {
                     || toolName.startsWith("tunnel_"))) {
                 return runPolicyResource(policy, registry, owner, toolName, args, context, executor);
             }
-            Optional<String> verificationMessage = toolGate.verify(gatedTool.get(), args, context);
+            Optional<String> verificationMessage = toolGate.verify(gatedTool.get(), args, context, command -> {
+                if (!toolGate.enforcesCommandBoundary() || !Set.of("shell_exec", "shell_execute_and_output",
+                        "shell_open_child", "shell_exec_with_password_prompt").contains(toolName)
+                        || !context.orElseThrow().sessionId().equals(args.get("shellHandle"))
+                        || registry.terminalHandle(args) == null) throw new IllegalStateException();
+                return TerminalProbe.read(registry, args, command);
+            }, event -> {
+                try { audit.accept(event); } catch (RuntimeException ignored) { /* independent audit sink */ }
+            });
             if (verificationMessage.isPresent()) {
                 if (toolGate instanceof IniCommandGate policy) {
                     return requestPolicyApproval(policy, registry, owner, toolName, args, context.orElseThrow(), executor,
