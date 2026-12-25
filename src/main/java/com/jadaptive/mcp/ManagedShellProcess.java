@@ -151,6 +151,7 @@ final class ManagedShellProcess {
             throw new IOException("Input cannot be represented on this terminal");
         byte[] bytes = (value + eol.suffix).getBytes(streams.charset());
         try {
+            display.inputDelivered();
             stdoutFilter.activate(value);
             stderrFilter.activate(value);
             mergedFilter.activate(value);
@@ -238,6 +239,9 @@ final class ManagedShellProcess {
     private final class StreamOutput {
         private final ShellInput.OutputPolicy policy;
         private final StreamOutput downstream;
+        // Match exact relay input first, then mask each channel independently so
+        // interleaved stderr cannot break up a credential on stdout.
+        private final CredentialRedactor.Stream channel;
         private final StringBuilder pending = new StringBuilder();
         private final java.util.List<char[]> literals = new java.util.ArrayList<>();
         private boolean closed;
@@ -245,16 +249,18 @@ final class ManagedShellProcess {
         private StreamOutput(ShellInput.OutputPolicy policy, StreamOutput downstream) {
             this.policy = policy;
             this.downstream = downstream;
+            channel = downstream == null ? null : new CredentialRedactor.Stream(downstream::append);
         }
 
         private void activate(String value) {
+            if (channel != null) channel.inputDelivered();
             if (!closed && policy == ShellInput.OutputPolicy.REDACT) literals.add(value.toCharArray());
         }
 
         private void append(char[] data, int count) {
             if (suppress || closed || ended != 0) return;
             if (literals.isEmpty()) {
-                ManagedShellProcess.this.append(new String(data, 0, count));
+                channel.accept(new String(data, 0, count));
                 return;
             }
             if (policy == ShellInput.OutputPolicy.SUPPRESS) return;
@@ -264,6 +270,7 @@ final class ManagedShellProcess {
 
         private void end() {
             if (!literals.isEmpty() && policy == ShellInput.OutputPolicy.REDACT) flush(true);
+            if (channel != null) channel.finish();
             clear();
         }
 
@@ -307,10 +314,11 @@ final class ManagedShellProcess {
         private void emit(String data) {
             if (data.isEmpty()) return;
             if (downstream == null) ManagedShellProcess.this.append(data);
-            else downstream.append(data);
+            else channel.accept(data);
         }
 
         private void emitMarker(String marker) {
+            if (channel != null) channel.finish();
             if (downstream != null && !downstream.literals.isEmpty()
                     && downstream.policy == ShellInput.OutputPolicy.REDACT) {
                 downstream.flush(true);
@@ -331,9 +339,19 @@ final class ManagedShellProcess {
         }
     }
 
+    private final CredentialRedactor.Stream display = new CredentialRedactor.Stream(this::buffer);
+
     private synchronized void append(String data) {
+        if (ended == 0 && !suppress) display.accept(data);
+    }
+
+    private void buffer(String data) {
         if (ended != 0) return;
         if (suppress) return;
+        if (data.length() > OUTPUT_LIMIT) {
+            data = data.substring(data.length() - OUTPUT_LIMIT);
+            truncated = true;
+        }
         int overflow = output.length() + data.length() - OUTPUT_LIMIT;
         if (overflow > 0) {
             output.delete(0, overflow);
@@ -345,6 +363,7 @@ final class ManagedShellProcess {
     synchronized void finish(String result, Integer code) {
         if (ended != 0) return;
         if (mergedFilter != null) mergedFilter.end();
+        if ("exited".equals(result) && !suppress) display.finish();
         closeOnAbort = null;
         state = result;
         exitCode = code;

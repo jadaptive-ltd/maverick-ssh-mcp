@@ -8,6 +8,8 @@ public final class MaverickJsonCheck {
 
     public static void run() throws IOException {
         try {
+            if (!"TOKEN=[redacted]".equals(CredentialRedactor.redact("TOKEN=fixture")))
+                throw new IOException("Credential redaction check failed");
             TeamsStoreCheck.run();
             AccessJsonCheck.run();
             var protocol = McpRuntime.createJsonMapper();
