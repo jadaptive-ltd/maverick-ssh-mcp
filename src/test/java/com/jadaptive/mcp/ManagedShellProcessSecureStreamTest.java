@@ -19,6 +19,34 @@ import org.junit.jupiter.api.Timeout;
 
 @Timeout(15)
 class ManagedShellProcessSecureStreamTest {
+    @Test void filtersAcrossReadsAndIndependentChannelsBeforePolling() throws Exception {
+        var channel = new Channel();
+        var process = new ManagedShellProcess("shell", "terminal", () -> {});
+        try {
+            process.startStreams(channel, "fixture", ShellInput.OutputPolicy.REDACT);
+            channel.echo.write("DB_PASS".getBytes(StandardCharsets.UTF_8));
+            channel.echo.flush();
+            channel.errors.write("Authorization: Bearer fixtureError\n".getBytes(StandardCharsets.UTF_8));
+            channel.errors.flush();
+            String first = awaitOutput(process);
+            assertTrue(first.contains("Authorization: [redacted]"));
+            assertFalse(first.contains("fixtureError"));
+            channel.echo.write("WORD=fixtureValue\nOK".getBytes(StandardCharsets.UTF_8));
+            channel.close();
+            process.await(3000);
+            var visible = new StringBuilder();
+            for (int i = 0; i < 50; i++) {
+                var view = process.view("p", 2);
+                visible.append(view.get("output"));
+                if (Boolean.TRUE.equals(view.get("outputDrained"))) break;
+            }
+            assertTrue(visible.toString().contains("DB_PASSWORD=[redacted]\nOK"));
+            assertFalse(visible.toString().contains("fixtureValue"));
+        } finally {
+            channel.close();
+        }
+    }
+
     @Test void releasesProgressThatCannotStartTheSecret() throws Exception {
         var channel = new Channel();
         var process = new ManagedShellProcess("shell", "terminal", () -> {});

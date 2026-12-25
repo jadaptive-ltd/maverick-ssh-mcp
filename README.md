@@ -261,8 +261,8 @@ protection before writing to stdin:
   submission. The alias `strict` has the same effect, and an unknown
   value fails closed to suppression.
 
-Non-secret output and process status remain available. Redaction is literal:
-it cannot recognize transformed, encoded, delimiter-inserted, or otherwise
+Non-secret output and process status remain available. Relay echo matching is literal.
+It cannot recognize transformed, encoded, delimiter-inserted, or otherwise
 derived versions of a value. Suppression is therefore preferable
 when any echo transformation is possible. Rejecting or letting an input request expire closes the waiting terminal.
 If the process exits before approval, the request is invalidated. Verify the
@@ -270,6 +270,16 @@ current prompt and avoid submitting to a command about to time out. Terminal
 input is shared with the remote shell. Completion detection cannot retract
 bytes already in transit. Exact echo filtering protects MCP output only,
 not shell history, debug logs or other recording on the remote host.
+
+All shell tools and `ssh_exec` also filter command output locally, even without
+Relay or Command Intelligence. Recognised credential values become `[redacted]`.
+Examples include password assignments, bearer credentials, URL passwords,
+private key blocks and selected provider tokens. This is best effort. Avoid
+printing secrets. Raw socket and file transfers are outside this filter.
+
+Shell output is buffered until a line ends or the stream closes. Common
+interactive prompts can appear earlier. A line over 65,536 UTF-16 code units
+is masked in full. Filtering can delay prompts with unusual formatting.
 
 `MAVERICK_INPUT_POLICY` controls command eligibility:
 

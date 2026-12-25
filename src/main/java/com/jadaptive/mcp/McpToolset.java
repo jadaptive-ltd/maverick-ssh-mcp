@@ -1115,8 +1115,8 @@ final class McpToolset {
             payload.put("command", command);
             payload.put("mode", "exec");
             payload.put("stateful", false);
-            payload.put("stdout", new String(stdoutBytes, charset));
-            payload.put("stderr", new String(stderrBytes, charset));
+            payload.put("stdout", CredentialRedactor.redact(new String(stdoutBytes, charset)));
+            payload.put("stderr", CredentialRedactor.redact(new String(stderrBytes, charset)));
             payload.put("exitCode", exitCode);
             payload.put("succeeded", exitCode == 0);
             return ok(payload);

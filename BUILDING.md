@@ -126,3 +126,13 @@ version on every branch and uses the `develop` or `latest` moving tag on
 the corresponding publication branch.
 
 See [native JSON test coverage](JSON_TEST_COVERAGE.md). Extend the executable check and the coverage table whenever a JSON reader or writer changes.
+
+## Credential detection rules
+
+`GitleaksRules.java` is a checked-in subset of the [v8.24.3 rules](https://github.com/gitleaks/gitleaks/blob/v8.24.3/config/gitleaks.toml)
+(SHA-256 `8f393899dbdc67e4eae580909e496acab9cf3a75aacfb6fac56b6eb16bb9e051`).
+The build needs no Go runtime or rule download. Keep the bundled MIT notice.
+When refreshing, review each named rule, its keywords, entropy, group and
+exclusions. Only ASCII tokens with zero or one capture and secret-level regex
+exclusions are supported. File-path exclusions do not apply to terminal output.
+Run CredentialRedactorTest, the shell tests and the native check after updates.

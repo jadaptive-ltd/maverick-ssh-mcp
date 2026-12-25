@@ -2,6 +2,7 @@ import com.jadaptive.mcp.McpToolsetExtensions;
 import com.sshteam.lib.hsm.SshTeamServiceExtension;
 
 module com.jadaptive.mcp {
+    requires re2j;
 	requires transitive com.sshtools.synergy.common;
 	requires com.sshtools.common.logger;
 	requires com.sshtools.common.util;
