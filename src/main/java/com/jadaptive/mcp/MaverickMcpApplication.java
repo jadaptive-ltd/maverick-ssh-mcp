@@ -18,6 +18,9 @@ public class MaverickMcpApplication implements Callable<Integer> {
     @Option(names = "--mode", defaultValue = "stdio", description = "Transport mode: ${COMPLETION-CANDIDATES}")
     private ModeOption mode;
 
+    @CommandLine.Mixin
+    private SecureRelayOptions relay = new SecureRelayOptions();
+
     @Option(names = "--host", defaultValue = "0.0.0.0", description = "HTTP bind host (HTTP mode)")
     private String host;
 
@@ -115,6 +118,7 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 ? updateCheck
                 : McpRuntime.updateChecksEnabled(System.getenv("MCP_UPDATE_CHECK"));
 
+        if (relay.configure(persistentDirectory())) return 0;
         String legacyToken = System.getenv("MCP_TOKEN");
         boolean hasLegacyToken = legacyToken != null && !legacyToken.isBlank();
         boolean useManagedAccess = runtimeMode == Mode.HTTP && (managedAccess != null ? managedAccess : !hasLegacyToken);
@@ -164,7 +168,7 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 }
             }
             runtime.enableLocalAuthentication(java.time.Duration.ofSeconds(Long.parseLong(
-                    System.getenv().getOrDefault("MAVERICK_AUTH_TIMEOUT_SECONDS", "300"))));
+                    System.getenv().getOrDefault("MAVERICK_AUTH_TIMEOUT_SECONDS", "300"))),relay.provider());
             runtime.start();
             Runtime.getRuntime().addShutdownHook(new Thread(runtime::close));
             runtime.blockUntilStopped();

@@ -298,10 +298,14 @@ Open mode permits any destination for an otherwise authorised MCP client.
 
 [SSH destination policy documentation](https://docs.jadaptive.com/maverick-ssh-mcp/ssh-destination-policy/)
 
+## Secure Relay
+
+[Pair a phone with a self-hosted relay](docs/SECURE-RELAY.md) to review new and changed SSH host keys, approve individual commands and answer private prompts. Enable this explicitly with `--secure-relay` on a single-operator MCP process.
+
 ## Where the trust sits
 
-- **Host identity:** Maverick checks the server key against the MCP process user's `~/.ssh/known_hosts` before sending credentials. A new or changed key requires a local decision; revoked keys cannot be approved.
-- **Credential custody:** passwords, private-key passphrases, keyboard-interactive replies, and SSH-agent signing stay in the Maverick process and the local authentication channel. The AI client receives a connection handle, not the credential.
+- **Host identity:** Maverick checks the server key against the MCP process user's `~/.ssh/known_hosts` before sending credentials. A new or changed key requires a decision through the configured provider. Revoked keys cannot be approved.
+- **Credential custody:** passwords, private-key passphrases, keyboard-interactive replies, and SSH-agent signing use the Maverick process and the configured authentication channel. The AI client receives a connection handle, not the credential.
 - **Remote permissions:** host-key checking and credential custody do not limit remote actions. The SSH account can read or change everything its operating-system permissions allow, including through an unrestricted shell. Keep the delegated account low-privilege and scoped for the task.
 - **Conversation boundary:** keeping a credential outside chat does not guarantee that remote secrets cannot be read. Command output, file contents, and directory names may reach the AI provider. Do not expose data the client is not authorised to receive.
 - **Optional command policy:** the default launcher uses `open` policy with a confirmation requirement for directly registered delete operations. `strict` and `interactive` policies can constrain SSH destinations, commands, read-only SFTP paths, and permitted local tunnels. A shell command can still change data, and policy metadata or MCP annotations are not a substitute for remote account permissions.
