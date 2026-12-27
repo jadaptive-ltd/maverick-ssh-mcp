@@ -26,6 +26,8 @@ final class SecureRelayOptions {
     boolean register;
     @Option(names="--secure-relay-pair", description="Display a private QR code and confirm a phone")
     boolean pair;
+    @Option(names="--secure-relay-pair-browser", description="Display a temporary pairing link on a trusted shared-host relay")
+    boolean browserPair;
     @Option(names="--secure-relay-status", description="Show local pairing status")
     boolean status;
     @Option(names="--secure-relay-unpair", description="Revoke this channel and remove the phone")
@@ -41,6 +43,8 @@ final class SecureRelayOptions {
         String e = System.getenv("MAVERICK_SECURE_RELAY");
         if (e!=null && !List.of("true","false").contains(e)) throw new IOException("Expected MAVERICK_SECURE_RELAY=true or false");
         enabled |= Boolean.parseBoolean(e) || "secure-relay-v2".equals(System.getenv("MAVERICK_AUTH_INTERACTION_PROVIDER"));
+        if (browserPair && pair) throw new IOException("Choose one pairing method");
+        pair |= browserPair;
         int operations = (register?1:0)+(pair?1:0)+(status?1:0)+(unpair?1:0)+(test?1:0);
         if (operations>1) throw new IOException("Select one Secure Relay management operation");
         if (!enabled && operations==0) {
@@ -135,21 +139,26 @@ final class SecureRelayOptions {
 
     private void pair() throws Exception {
         var console=System.console();
-        var offer=source.offer(RelaySource.Grant.both);
-        var matrix=offer.qr(1);
-        int w=matrix.getWidth();
-        var image=new BufferedImage(w*6,w*6,BufferedImage.TYPE_BYTE_BINARY);
-        for(int y=0;y<w*6;y++) for(int x=0;x<w*6;x++)
-            image.setRGB(x,y,matrix.get(x/6,y/6)?0:0xffffff);
-        Path png=AccessStateFiles.createOwnerOnlyTempFile(directory,"pair-",".png");
+        var offer=source.offer(RelaySource.Grant.both,browserPair);
+        Path png=null;
         try {
-            ImageIO.write(image,"png",png.toFile());
-            console.printf("Scan privately within two minutes. PNG: %s%n",png);
-            console.printf("Terminal QR needs %d columns and %d rows.%n",w+1,(w+1)/2+5);
-            for(int y=0;y<w;y+=2) {
-                var row=new StringBuilder();
-                for(int x=0;x<w;x++) row.append(" ▀▄█".charAt((matrix.get(x,y)?1:0)+(y+1<w && matrix.get(x,y+1)?2:0)));
-                console.printf("\033[30;47m%s\033[0m%n",row);
+            if (browserPair) {
+                console.printf("Open this private link within two minutes. Do not share it.%n%s/pair#%s%n",url,offer.browserFragment());
+            } else {
+                var matrix=offer.qr(1);
+                int w=matrix.getWidth();
+                var image=new BufferedImage(w*6,w*6,BufferedImage.TYPE_BYTE_BINARY);
+                for(int y=0;y<w*6;y++) for(int x=0;x<w*6;x++)
+                    image.setRGB(x,y,matrix.get(x/6,y/6)?0:0xffffff);
+                png=AccessStateFiles.createOwnerOnlyTempFile(directory,"pair-",".png");
+                ImageIO.write(image,"png",png.toFile());
+                console.printf("Scan privately within two minutes. PNG: %s%n",png);
+                console.printf("Terminal QR needs %d columns and %d rows.%n",w+1,(w+1)/2+5);
+                for(int y=0;y<w;y+=2) {
+                    var row=new StringBuilder();
+                    for(int x=0;x<w;x++) row.append(" ▀▄█".charAt((matrix.get(x,y)?1:0)+(y+1<w && matrix.get(x,y+1)?2:0)));
+                    console.printf("\033[30;47m%s\033[0m%n",row);
+                }
             }
             console.printf("Relay %s%n",url);
             var key=ECKey.parse(read("identity").get(2)).toECPublicKey();
@@ -166,7 +175,7 @@ final class SecureRelayOptions {
                 throw ex;
             }
             console.printf("Paired.%n");
-        } finally { Files.deleteIfExists(png); }
+        } finally { if (png!=null) Files.deleteIfExists(png); }
     }
 
     private static X509Certificate parse(byte[] b) throws Exception {

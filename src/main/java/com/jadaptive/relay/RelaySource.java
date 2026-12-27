@@ -46,6 +46,8 @@ public final class RelaySource {
         }
         /** Encode locally and display only on a trusted screen. */
         public String payload() { return "sr2:"+raw+":"+ticket+":"+secret; }
+        /** Private fragment for the trusted relay pairing page. Never log this value. */
+        public String browserFragment() { return ticket+"."+secret; }
         public BitMatrix qr(int pixels) throws WriterException {
             return new MultiFormatWriter().encode(payload(),BarcodeFormat.QR_CODE,pixels,pixels);
         }
@@ -163,11 +165,13 @@ public final class RelaySource {
     public void register(String invitation) throws Exception {
         call("register",Map.of("token",invitation));
     }
-    public Offer offer(Grant grant) throws Exception {
+    public Offer offer(Grant grant) throws Exception { return offer(grant,false); }
+    public Offer offer(Grant grant,boolean displayInBrowser) throws Exception {
         String id=nonce(), ticket=nonce();
         long exp=now()+120000;
         var fields=new HashMap<String,Object>(Map.of("id",id,"grant",grant.name(),"exp",exp,"commit",hash(ticket)));
         if (tlsLeaf!=null) fields.put("tlsLeaf",tlsLeaf);
+        if (displayInBrowser) fields.put("browser",true);
         var raw=sign("offer",fields);
         send(raw);
         return new Offer(id,raw,ticket,nonce(),grant,exp);

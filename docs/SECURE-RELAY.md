@@ -30,6 +30,8 @@ mcp --secure-relay-pair
 
 Supply a fresh invitation from `docker compose exec -T relay node src/admin.js issue source` at the hidden prompt. Keep the invitation and QR out of chat, logs and shared terminals. Alternatively pipe the invitation directly to `mcp --secure-relay-register` first. Close enrolment on the relay with `docker compose exec -T relay node src/admin.js policy source disabled` once registered. Recipient pairing remains available.
 
+For a trusted shared-host deployment, replace `--secure-relay-pair` with `--secure-relay-pair-browser` to get a private two-minute link. Open it on the computer. The browser renders the QR and hides it on claim. Keep this URL out of chat and logs and only use a relay you trust to serve the page. Approve the matching phone key in the terminal. No local helper script is needed.
+
 Scan the QR with the Jadaptive Secure Relay Android app within two minutes. A PNG in the private directory is available while waiting. Check the origin, key and grant, give the pairing a local name, then allow pairing. Press Enter in Maverick. Compare the phone signing key on both screens before typing yes.
 
 ## Docker preview
@@ -59,4 +61,4 @@ For a private Android lab, use a currently valid self-signed non-CA leaf with th
 
 Keep the app open with biometrics enrolled. Verify new and changed host fingerprints independently. Approval permanently saves or replaces that entry in known_hosts. Denial stops the connection. Revoked host keys remain blocked. Command approval allows just that operation. Single masked replies use one-time retention. Multi-field and link-based challenges are cancelled. Test against a restricted SSH account.
 
-The in-tree Apache-2.0 SDK copy is identical to RelaySource.java in secure-relay revision 8145a8f. Keep it in sync until a released Maven artifact is available.
+The in-tree Apache-2.0 SDK copy is identical to RelaySource.java in secure-relay revision 6f8e08e. Keep it in sync until a released Maven artifact is available.
