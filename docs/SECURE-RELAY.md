@@ -32,6 +32,12 @@ Supply a fresh invitation from `docker compose exec -T relay node src/admin.js i
 
 Scan the QR with the Jadaptive Secure Relay Android app within two minutes. A PNG in the private directory is available while waiting. Check the origin, key and grant, give the pairing a local name, then allow pairing. Press Enter in Maverick. Compare the phone signing key on both screens before typing yes.
 
+## Docker preview
+
+Run `docker/relay/build.sh` on a Unix build machine with Maven and Java 21+ and Docker. This packages the JVM classes and runtime dependencies in `maverick-ssh-mcp:relay-preview`. The separate native release image is unchanged. Use the [Portainer and gateway example](https://github.com/jadaptive-ltd/secure-relay/tree/phase-3/native-clients/deploy) to start both containers. The entrypoint waits for pairing before serving authenticated HTTP. Keep a private persistent volume at /data. Use `docker exec -it CONTAINER maverick --secure-relay-pair` to pair once registered.
+
+Run `maverick --secure-relay-test` inside the container to send an approval with no SSH connection or command. The phone must be open. A signed refusal prints Test declined. After unpairing restart the container to clear the running process's cached channel.
+
 ## Use and revoke
 
 ```sh

@@ -30,6 +30,8 @@ final class SecureRelayOptions {
     boolean status;
     @Option(names="--secure-relay-unpair", description="Revoke this channel and remove the phone")
     boolean unpair;
+    @Option(names="--secure-relay-test", description="Send a harmless phone approval and exit")
+    boolean test;
 
     private RelaySource source;
     private RelaySource.Channel channel;
@@ -39,7 +41,7 @@ final class SecureRelayOptions {
         String e = System.getenv("MAVERICK_SECURE_RELAY");
         if (e!=null && !List.of("true","false").contains(e)) throw new IOException("Expected MAVERICK_SECURE_RELAY=true or false");
         enabled |= Boolean.parseBoolean(e) || "secure-relay-v2".equals(System.getenv("MAVERICK_AUTH_INTERACTION_PROVIDER"));
-        int operations = (register?1:0)+(pair?1:0)+(status?1:0)+(unpair?1:0);
+        int operations = (register?1:0)+(pair?1:0)+(status?1:0)+(unpair?1:0)+(test?1:0);
         if (operations>1) throw new IOException("Select one Secure Relay management operation");
         if (!enabled && operations==0) {
             if (url!=null || certificate!=null || directory!=null) throw new IOException("Specify --secure-relay or a management operation");
@@ -103,6 +105,27 @@ final class SecureRelayOptions {
             return true;
         }
         if (channel==null) throw new IOException("No phone paired. Run --secure-relay-pair");
+        if (test) {
+            var request=source.approval(channel,"Maverick SSH MCP pairing test. No SSH connection or command will run. Approve to verify this phone.");
+            boolean received=false;
+            try {
+                System.out.println("Waiting for a response. Keep Secure Relay open.");
+                while (true) {
+                    Thread.sleep(2000);
+                    var answer=source.result(request);
+                    if (answer.isPresent()) {
+                        received=true;
+                        System.out.println(answer.get().approved() ? "Test approved." : "Test declined.");
+                        return true;
+                    }
+                }
+            } finally {
+                if (!received) {
+                    try { source.cancel(request); }
+                    catch (Exception ignored) { /* expired or unreachable */ }
+                }
+            }
+        }
         return false;
     }
 
