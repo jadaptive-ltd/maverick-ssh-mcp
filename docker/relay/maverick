@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+umask 077
+if [ "${1:-}" = serve ]; then
+    shift
+    if [ -n "${MCP_TOKEN_FILE:-}" ]; then
+        MCP_TOKEN=$(cat "$MCP_TOKEN_FILE")
+        export MCP_TOKEN
+    fi
+    : "${MCP_TOKEN:?Set MCP_TOKEN or MCP_TOKEN_FILE for this single-operator deployment}"
+    echo "Waiting for a paired Secure Relay device."
+    while [ ! -s "$MAVERICK_SECURE_RELAY_STATE/channel" ]; do sleep 2; done
+    set -- --mode http --host 0.0.0.0 --port 7693 --endpoint /mcp --no-update-check \
+        --secure-relay --command-policy-mode interactive "$@"
+fi
+exec java -Duser.home=/data -Dmaverick.auth.known-hosts=/data/known_hosts \
+    -cp '/app/classes:/app/lib/*' com.jadaptive.mcp.MaverickMcpApplication "$@"

@@ -14,6 +14,9 @@ module com.jadaptive.mcp {
 	requires com.sshtools.uhttpd;
 	requires com.sshtools.jini;
 	requires java.net.http;
+	requires com.nimbusds.jose.jwt;
+	requires com.google.zxing;
+	requires java.desktop;
 	requires jdk.httpserver;
 	requires jetty.servlet.api;
 	requires org.eclipse.jetty.server;

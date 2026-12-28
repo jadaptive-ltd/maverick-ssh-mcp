@@ -520,7 +520,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     }
                 }
                 this.method = method;
-                this.prompts = method.equals(IniCommandGate.APPROVAL) ? List.copyOf(prompts)
+                this.prompts = (method.equals(IniCommandGate.APPROVAL) || isHostKeyMethod(method)) ? List.copyOf(prompts)
                         : prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
                 if (provider != null) provider.prepareInteraction(id);
                 challenge = LocalAccessStore.randomToken();
