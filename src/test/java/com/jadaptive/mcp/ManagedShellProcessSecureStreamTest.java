@@ -180,6 +180,21 @@ class ManagedShellProcessSecureStreamTest {
         }
     }
 
+    @Test void laterReadMasksWholeConnectionWithoutAnActiveInputRequest() throws Exception {
+        try (var session = new Session(); var broker = broker()) {
+            var input = session.start("printf 'Prompt?'; read uri");
+            until(input, "Prompt?");
+            deliver(broker, input, "mongodb+srv://fixture:example@db.example/private?retryWrites=true");
+            input.await(5000);
+            assertFalse(input.acceptsSecureInput());
+            var read = session.start("printf 'MONGO_URI=%s\\n' \"$uri\"; unset uri");
+            read.await(5000);
+            var output = read.view("p", 8192).get("output").toString();
+            assertTrue(output.contains("MONGO_URI=[redacted]"));
+            assertFalse(output.contains("fixture") || output.contains("db.example") || output.contains("mongodb"));
+        }
+    }
+
     @Test void terminalEchoAndCommandEchoAreBothRedacted() throws Exception {
         try (var session = new Session(true); var broker = broker()) {
             var process = session.start("stty echo; printf 'Prompt?'; read answer; echo \"$answer\"; unset answer");

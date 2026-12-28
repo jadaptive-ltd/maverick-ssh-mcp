@@ -11,7 +11,29 @@ public final class CredentialRedactor {
 
     private static final String MASK = "[redacted]";
     private static final Pattern COLOR = Pattern.compile("\\x1b\\[[0-9;:]*m");
+    private static final String DATABASE = "(?:mongodb(?:\\+srv)?|postgres(?:ql)?|mysql|mariadb|"
+            + "redis(?:s)?|amqps?|mssql|sqlserver|cassandra|cockroachdb|oracle|sqlite|neo4j|bolt)"
+            + "(?:\\+[a-z0-9_.-]+)?";
+    private static final String URI_TEXT = "[^\\s<>\"']+";
+    // Keep the full URI in capture 1. Commas and semicolons can separate hosts or parameters.
+    private static final Pattern CONNECTION = Pattern.compile("(?i)\\b((?:jdbc:|r2dbc:|" + DATABASE
+            + "://|[a-z][a-z0-9+.\\-]*://[^\\s/<>\"'?#@]+@)" + URI_TEXT + ")");
+    // A scheme ending in ':' can otherwise be mistaken for an interactive prompt at a chunk boundary.
+    private static final Pattern SCHEME_PREFIX = Pattern.compile("(?i)\\b(?:jdbc|r2dbc|https?|s?ftps?|ssh|"
+            + DATABASE + "):$");
+    private static final Pattern DSN = Pattern.compile("(?i)\\b((?:server|data source|host|driver|"
+            + "defaultendpointsprotocol|accountname|user id|uid|database)\\s*=\\s*[^;\\r\\n]+;"
+            + "\\s*[a-z][a-z0-9 _-]*\\s*=[^\\r\\n]*)");
+    // Also cover libpq keyword strings, e.g. host=db port=5432 dbname=app user=app.
+    private static final String PG_KEY = "(?:host(?:addr)?|port|dbname|user|password|sslmode|service)";
+    private static final Pattern LIBPQ = Pattern.compile("(?i)\\b(" + PG_KEY
+            + "\\s*=\\s*(?:'[^']*'|\\S+)\\s+" + PG_KEY + "\\s*=[^\\r\\n]*)");
+    // Quoted connection settings can contain spaces, e.g. a JDBC database name.
+    private static final Pattern SETTING = Pattern.compile("(?i)\\b(?:[a-z0-9_]+_)?(?:database_url|"
+            + "connection_?string|mongo(?:db)?_uri|database_uri|db_url|db_uri|redis_url|dsn)"
+            + "[\"']?\\s*[:=]\\s*(\"[^\"]*\"|'[^']*'|[^\\s\"']+)");
     private static final Pattern[] CONTEXT = {
+        CONNECTION, DSN, LIBPQ, SETTING,
         Pattern.compile("(?i)\\b(?:[a-z0-9_.-]*[_\\-.])?(?:password|passwd|passphrase|pwd|token|"
                 + "secret|credential[s]?|api[_-]?key|access[_-]?key|private[_-]?key|clientsecret|"
                 + "accesstoken|refreshtoken|secret[_-]?key|auth[_-]?token)(?:[_-](?:key|id|value))?"
@@ -129,6 +151,7 @@ public final class CredentialRedactor {
                 }
             }
             if (!key && !overflow && line.length() > 0 && line.length() <= 201
+                    && !SCHEME_PREFIX.matcher(line).find()
                     && PROMPT.matcher(line).matches() && !BEGIN.matcher(line).find()
                     && shown < line.length() && mask(line.toString()).contentEquals(line)) {
                 // Retain context for a split "Password: " or "Authorization: " value.
