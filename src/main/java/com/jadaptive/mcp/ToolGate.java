@@ -27,7 +27,11 @@ public interface ToolGate {
         String read(String command) throws Exception;
     }
 
-    record Assessment(String event, String status, String detail, String reference) {}
+    record Assessment(String event, String status, String detail, String reference, boolean withholdCommand) {
+        public Assessment(String event, String status, String detail, String reference) {
+            this(event, status, detail, reference, false);
+        }
+    }
 
     default Optional<String> verify(GatedTool tool, Map<String, Object> parameters,
             Optional<ExecutionContext> context, Probe probe, java.util.function.Consumer<Assessment> audit)

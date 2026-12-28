@@ -53,6 +53,25 @@ class McpToolsetSshExecTest {
                 McpToolset.auditStatus("ssh_exec", McpToolsetHelpers.ok(pending), pending, null));
     }
 
+    @Test
+    void deniedBeforeDispatchIsBlockedAndAuditOnlyMasksSecrets() {
+        var result = McpToolset.blocked("shell_execute_and_output", "Policy denied");
+        assertEquals("Blocked", McpToolset.auditStatus("shell_execute_and_output", result,
+                (Map<?, ?>) result.structuredContent(), null));
+        assertEquals("Failed", McpToolset.auditStatus("shell_exec", McpToolsetHelpers.error("failure"), Map.of(), null));
+        for (String input : List.of("tool --access-token synthetic", "tool --pass synthetic", "echo synthetic" + "a".repeat(48) + "=", "curl --token 'synthetic value'", "export DB_PASSWORD=synthetic",
+                "db mongodb://user:synthetic@db", "curl -H 'Authorization: Bearer synthetic'",
+                "client --api-key=synthetic", "export MYTOKEN=synthetic")) {
+            var args = Map.<String,Object>of("cmd", input);
+            var shown = McpToolset.auditContext("shell_exec", args, null);
+            assertEquals(false, shown.contains("synthetic"), shown);
+            assertEquals(input, args.get("cmd"));
+        }
+        String projection = "mongosh --eval 'db.t.find({},{billableTokens:1})'";
+        assertEquals(projection, CredentialRedactor.auditCommand(projection));
+        assertEquals(false, CredentialRedactor.auditCommand(projection + " --token synthetic").contains("synthetic"));
+    }
+
     @TempDir
     Path tempDir;
 

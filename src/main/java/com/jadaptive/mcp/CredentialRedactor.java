@@ -107,6 +107,34 @@ public final class CredentialRedactor {
         return result.append(line, pos, line.length()).toString();
     }
 
+    // Command lines may include quoted strings or shell concatenation. When a
+    // credential argument starts, never try to infer where its value ends.
+    private static final Pattern AUDIT_SECRET = Pattern.compile("(?i)"
+            + "(?:^|[\\s;|&])(?:--?(?:pass(?:word|wd|phrase)?|(?:[a-z0-9]+[-_]?)*token|secret|api[-_]?key|"
+            + "access[-_]?key|secret[-_]?key|client[-_]?secret|private[-_]?key|credentials?|auth|user)|-u|-p)(?:\\s+|=)"
+            + "|(?:[\\w.-]*(?:pass(?:word|wd|phrase)?|token|secret|api[-_]?key|access[-_]?key|credential|pwd)[\\w.-]*"
+            + "|authorization)[\"']?\\s*[:=]\\s*"
+            + "|\\b(?:bearer|basic|sshpass)\\s+|-----BEGIN |\\b(?:mysql|mariadb|mysqldump|mysqladmin)\\b.*?\\s-p"
+            + "|\\b(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[bap]-|AIza|AKIA)[a-z0-9_-]{12,}"
+            + "|\\b[0-9a-f]{32,}\\b|[a-z0-9_+=-]{48,}");
+
+    public static String auditCommand(String command) {
+        if (command == null || command.isBlank()) return "";
+        if (command.chars().anyMatch(Character::isISOControl)) return "Command withheld";
+        String safe = redact(command);
+        var matches = AUDIT_SECRET.matcher(safe);
+        while (matches.find()) {
+            String key = matches.group();
+            if (key.strip().matches("billableTokens\\s*:") && matches.start() > 0
+                    && safe.substring(0, matches.start()).stripTrailing().matches(".*[,{]")
+                    && safe.substring(matches.end()).matches("[01]\\s*[,}].*")) continue;
+            int end = (key.endsWith("=") || key.endsWith(":") || key.endsWith(" "))
+                    && !key.matches("[a-zA-Z0-9_+=-]{48,}") ? matches.end() : matches.start();
+            return safe.substring(0, end) + MASK;
+        }
+        return safe;
+    }
+
     public static String redact(String text) {
         var result = new StringBuilder();
         var stream = new Stream(result::append);

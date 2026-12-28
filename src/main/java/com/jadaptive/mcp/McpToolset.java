@@ -2092,9 +2092,11 @@ final class McpToolset {
         }
         McpSchema.CallToolResult result = null;
         String[] reference = {null};
+        boolean[] withhold = {false};
         try {
             var target = destination;
             result = runGated(toolGate, registry, owner, request, executor, assessment -> {
+                withhold[0] |= assessment.withholdCommand();
                 if (assessment.reference() != null) reference[0] = assessment.reference();
                 var transport = exchange.transportContext();
                 var client = exchange.getClientInfo();
@@ -2115,7 +2117,8 @@ final class McpToolset {
                         default -> false;
                     };
             if (!summarized) {
-                reportToolAudit(exchange, audit, registry, name, context, destination, result, reference[0]);
+                reportToolAudit(exchange, audit, registry, name, withhold[0] ? "Command withheld" : context,
+                        destination, result, reference[0]);
             }
         }
     }
@@ -2137,7 +2140,8 @@ final class McpToolset {
             var client = exchange.getClientInfo();
             var event = new SshToolAudit(java.time.Instant.now(), client == null ? "" : client.name(),
                     ip == null ? "" : ip.toString(), bridge ? "Bridge" : "Direct",
-                    name, context, destination.orElse("Unknown"), status, exit, actorOf(exchange), executionId);
+                    name, "Blocked".equals(status) && context.isBlank() ? "Command withheld" : context,
+                    destination.orElse("Unknown"), status, exit, actorOf(exchange), executionId);
             if (name.equals("sftp_file_open") && values.get("sftpFileHandle") instanceof String id) {
                 registry.sftpFile(id).ifPresent(file -> file.auditClose(event, audit));
             }
@@ -2183,8 +2187,16 @@ final class McpToolset {
         }
     }
 
+    static McpSchema.CallToolResult blocked(String name, String message) {
+        if (!Set.of("ssh_exec", "shell_exec", "shell_execute_and_output", "shell_open_child",
+                "shell_exec_with_password_prompt").contains(name)) return error(message);
+        return McpSchema.CallToolResult.builder().isError(true).addTextContent(message)
+                .structuredContent(Map.of("status", "blocked")).build();
+    }
+
     static String auditStatus(String name, McpSchema.CallToolResult result, Map<?, ?> values, Integer exit) {
         String operationStatus = String.valueOf(values.get("status"));
+        if (exit == null && "blocked".equals(operationStatus)) return "Blocked";
         boolean failed = result == null || Boolean.TRUE.equals(result.isError())
                 || exit != null && exit != 0
                 || Set.of("failed", "denied", "cancelled", "expired").contains(operationStatus)
@@ -2314,7 +2326,7 @@ final class McpToolset {
         if (Set.of("ssh_exec", "shell_exec", "shell_execute_and_output", "shell_exec_with_password_prompt",
                 "shell_open_child").contains(name)) {
             Object command = args.get(name.equals("ssh_exec") ? "command" : "cmd");
-            return command instanceof String value ? value : "";
+            return command instanceof String value ? CredentialRedactor.auditCommand(value) : "";
         }
         if (name.equals("sftp_file_open")) {
             return stringArg(args, "path", true) + " read=" + boolArg(args, "read", true)
@@ -2378,7 +2390,7 @@ final class McpToolset {
             if (toolGate.enforcesCommandBoundary()) {
                 Optional<String> violation = CommandBoundary.check(toolName, args, registry);
                 if (violation.isPresent()) {
-                    return error(violation.get());
+                    return blocked(toolName, violation.get());
                 }
             }
             var context = registry.executionContext(args);
@@ -2421,7 +2433,7 @@ final class McpToolset {
             }
         }
         catch (ToolPermissionDenied e) {
-            return error(defaultString(e.getMessage(), "Permission denied for tool: " + toolName));
+            return blocked(toolName, defaultString(e.getMessage(), "Permission denied for tool: " + toolName));
         }
     }
 
