@@ -393,8 +393,8 @@ public final class McpRuntime implements AutoCloseable {
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
                 .instructions("Maverick Synergy MCP server. Default to shell_open and shell_exec. Reuse the shellHandle to retain working directory, environment and shell settings."
-                        + " Read prompts and results using shell_process_read. Whenever the process needs user input, use shell_process_request_input on that same handle."
-                        + " Put instructions and any sign-in URL in displayFields. Show only the Secure Relay interaction link. Never ask for secrets in chat or send the user to a terminal when Relay can handle the prompt."
+                        + " Read prompts and results using shell_process_read. If the command polls for external approval, share the public HTTPS link and provider user code in chat and poll shell_process_read. Do not request input or a dummy acknowledgement."
+                        + " Only when the process needs a value typed back, use shell_process_request_input on its handle. Put instructions and any sign-in URL in displayFields and show only the Secure Relay interaction link. Never expose tokens, private links or secrets. Never ask for secrets in chat or send the user to a terminal when Relay can handle the prompt."
                         + " Use shell_execute_and_output only for a blocking non-interactive command. Use ssh_exec only when isolation from the persistent shell is specifically required."
                         + " Open additional shells for independent environments or concurrent work. Use shell_close when finished."
                         + " Use sftp_open with an sshHandle before calling tools that require an sftpHandle."
