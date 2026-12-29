@@ -21,7 +21,10 @@ public record SshToolAudit(
         this(time, source, sourceIp, transport, event, context, target, status, exitCode, null);
     }
 
-    public record Actor(String id, String name, String email) {
+    public record Actor(String id, String name, String email, String registeredClient) {
+        public Actor(String id, String name, String email) {
+            this(id, name, email, "");
+        }
         static Actor decode(String wire) {
             if (wire.length() > 4096) throw new IllegalArgumentException();
             String[] parts = wire.split("[.]", -1);

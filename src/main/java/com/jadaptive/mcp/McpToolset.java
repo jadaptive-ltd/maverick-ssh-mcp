@@ -1359,8 +1359,16 @@ final class McpToolset {
         }
     }
 
+    private static InteractionProvider.Requester requester(io.modelcontextprotocol.server.McpSyncServerExchange exchange) {
+        var context = exchange.transportContext();
+        var registered = context == null ? null : context.get(McpRuntime.RELAY_CLIENT);
+        var client = exchange.getClientInfo();
+        return new InteractionProvider.Requester(registered instanceof String name ? name : null,
+                client == null ? null : client.name());
+    }
+
     private static McpSchema.CallToolResult requestInput(Map<String,Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner, String source,
+            SshAuthenticationBroker broker, String owner, InteractionProvider.Requester requester,
             SshAuthenticationBroker.InputAudit inputAudit) {
         var process = registry.process(stringArg(args, "processHandle", true));
         var context = registry.executionContext(args).orElse(null);
@@ -1369,9 +1377,9 @@ final class McpToolset {
         var ssh = registry.ssh(context.sshHandle()).orElse(null);
         if (ssh == null || !ssh.isAuthenticated()) return error("SSH session unavailable.");
         try {
-            var input = process.specification(args).requestedBy(source);
+            var input = process.specification(args).requestedBy(requester.reported());
             var request = broker.startInput(owner, ssh.getHost(), ssh.getPort(), context.identity(),
-                    ssh.getConnection().getHostKey().getFingerprint(), input, process, inputAudit);
+                    ssh.getConnection().getHostKey().getFingerprint(), input, process, inputAudit, requester);
             return ok(request.initialSnapshot());
         } catch (Exception invalid) {
             return error("Secure input unavailable. Check the process, policy, display fields and links.");
@@ -1982,8 +1990,9 @@ final class McpToolset {
 
     private static SshToolAudit.Actor actorOf(io.modelcontextprotocol.server.McpSyncServerExchange exchange) {
         var context = exchange.transportContext();
-        return context != null && context.get(McpRuntime.AUDIT_ACTOR) instanceof SshToolAudit.Actor actor
-                ? actor : null;
+        if (context == null || !(context.get(McpRuntime.AUDIT_ACTOR) instanceof SshToolAudit.Actor actor)) return null;
+        return context.get(McpRuntime.RELAY_CLIENT) instanceof String name && !name.isBlank()
+                ? new SshToolAudit.Actor(actor.id(),actor.name(),actor.email(),name) : actor;
     }
 
     private static final class ConnectionAuditAttempt implements SshAuthenticationBroker.ConnectionAudit {
@@ -2077,7 +2086,7 @@ final class McpToolset {
                 || Set.of("shell_status", "shell_process_read", "shell_process_write", "shell_process_status").contains(name)
                 || !(name.startsWith("ssh_") || name.startsWith("shell_")
                 || name.startsWith("sftp_") || name.startsWith("scp_") || name.startsWith("tunnel_"))) {
-            return runGated(toolGate, registry, owner, request, executor);
+            return runGated(toolGate, registry, owner, request, executor, requester(exchange), ignored -> {});
         }
         Map<String, Object> args = toolArgs(request);
         Optional<String> destination = Optional.empty();
@@ -2095,7 +2104,7 @@ final class McpToolset {
         boolean[] withhold = {false};
         try {
             var target = destination;
-            result = runGated(toolGate, registry, owner, request, executor, assessment -> {
+            result = runGated(toolGate, registry, owner, request, executor, requester(exchange), assessment -> {
                 withhold[0] |= assessment.withholdCommand();
                 if (assessment.reference() != null) reference[0] = assessment.reference();
                 var transport = exchange.transportContext();
@@ -2158,7 +2167,7 @@ final class McpToolset {
         if (audit == null) {
             return runGated(toolGate, registry, ownerOf(exchange), request,
                     args -> requestInput(args, registry, broker, ownerOf(exchange),
-                            exchange.getClientInfo() == null ? null : exchange.getClientInfo().name(),
+                            requester(exchange),
                             SshAuthenticationBroker.InputAudit.empty()));
         }
         String owner = ownerOf(exchange);
@@ -2180,7 +2189,7 @@ final class McpToolset {
         try {
             result = runGated(toolGate, registry, owner, request,
                     checked -> requestInput(checked, registry, broker, owner,
-                            client == null ? null : client.name(), inputAudit));
+                            requester(exchange), inputAudit));
             return result;
         } finally {
             if (result == null || Boolean.TRUE.equals(result.isError())) inputAudit.requestFailed();
@@ -2347,12 +2356,12 @@ final class McpToolset {
 
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
             String owner, McpSchema.CallToolRequest request, ToolExecutor executor) {
-        return runGated(toolGate, registry, owner, request, executor, ignored -> {});
+        return runGated(toolGate, registry, owner, request, executor, null, ignored -> {});
     }
 
     private static McpSchema.CallToolResult runGated(ToolGate toolGate, HandleRegistry registry,
             String owner, McpSchema.CallToolRequest request, ToolExecutor executor,
-            java.util.function.Consumer<ToolGate.Assessment> audit) {
+            InteractionProvider.Requester requester, java.util.function.Consumer<ToolGate.Assessment> audit) {
         // Immutable snapshot: the gate assesses exactly what the executor receives.
         Map<String, Object> args = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(toolArgs(request)));
         String toolName = request.name();
@@ -2378,14 +2387,14 @@ final class McpToolset {
                 && args.containsKey("cmd") && registry.terminalHandle(args) != null) {
             // Keep the terminal stable from inspection through dispatch. useTerminal is reentrant.
             return registry.useTerminal(args, () -> verifyAndRun(toolGate, registry, owner, executor,
-                    audit, args, toolName, gatedTool), () -> error("The terminal is busy or a nested shell is active."));
+                    audit, args, toolName, gatedTool, requester), () -> error("The terminal is busy or a nested shell is active."));
         }
-        return verifyAndRun(toolGate, registry, owner, executor, audit, args, toolName, gatedTool);
+        return verifyAndRun(toolGate, registry, owner, executor, audit, args, toolName, gatedTool, requester);
     }
 
     private static McpSchema.CallToolResult verifyAndRun(ToolGate toolGate, HandleRegistry registry, String owner,
             ToolExecutor executor, java.util.function.Consumer<ToolGate.Assessment> audit,
-            Map<String, Object> args, String toolName, Optional<StandardGatedTool> gatedTool) {
+            Map<String, Object> args, String toolName, Optional<StandardGatedTool> gatedTool, InteractionProvider.Requester requester) {
         try {
             if (toolGate.enforcesCommandBoundary()) {
                 Optional<String> violation = CommandBoundary.check(toolName, args, registry);
@@ -2396,7 +2405,7 @@ final class McpToolset {
             var context = registry.executionContext(args);
             if (toolGate instanceof IniCommandGate policy && (toolName.startsWith("sftp_")
                     || toolName.startsWith("tunnel_"))) {
-                return runPolicyResource(policy, registry, owner, toolName, args, context, executor);
+                return runPolicyResource(policy, registry, owner, toolName, args, context, executor, requester);
             }
             Optional<String> verificationMessage = toolGate.verify(gatedTool.get(), args, context, command -> {
                 if (!toolGate.enforcesCommandBoundary() || !Set.of("shell_exec", "shell_execute_and_output",
@@ -2409,7 +2418,7 @@ final class McpToolset {
             });
             if (verificationMessage.isPresent()) {
                 if (toolGate instanceof IniCommandGate policy) {
-                    return requestPolicyApproval(policy, registry, owner, toolName, args, context.orElseThrow(), executor,
+                    return requestPolicyApproval(policy, registry, owner, toolName, args, context.orElseThrow(), executor, requester,
                             IniCommandGate.commandApproval(IniCommandGate.command(toolName, args)));
                 }
                 return confirmationRequired(verificationMessage.get(), gatedTool.get(), args);
@@ -2433,7 +2442,7 @@ final class McpToolset {
             }
         }
         catch (ToolGate.ReviewRequired review) {
-            return reviewOperation(review,toolGate,registry,owner,executor,args,gatedTool.orElseThrow(),toolName);
+            return reviewOperation(review,toolGate,registry,owner,executor,args,gatedTool.orElseThrow(),toolName,requester);
         }
         catch (ToolPermissionDenied e) {
             return blocked(toolName, defaultString(e.getMessage(), "Permission denied for tool: " + toolName));
@@ -2442,7 +2451,7 @@ final class McpToolset {
 
     private static McpSchema.CallToolResult reviewOperation(ToolGate.ReviewRequired review, ToolGate gate,
             HandleRegistry registry, String owner, ToolExecutor executor, Map<String,Object> args,
-            StandardGatedTool tool, String name) {
+            StandardGatedTool tool, String name, InteractionProvider.Requester requester) {
         var context=registry.executionContext(args).orElse(null);
         var broker=registry.reviewBroker;
         if (context==null || broker==null || owner==null || !owner.matches("bridge:prf_[0-9a-f]{64}"))
@@ -2451,7 +2460,7 @@ final class McpToolset {
         if (ssh==null) return blocked(name,"SSH session unavailable.");
         try {
             var request=broker.startShellWithResult(owner,context.targetHost(),context.targetPort(),context.identity(),
-                    ssh.getConnection().getHostKey().getFingerprint(),null,interaction -> {
+                    ssh.getConnection().getHostKey().getFingerprint(),null,requester,interaction -> {
                 String details="Tool: "+name+"\nPrivilege chain: "+context.privilegeChain()+"\n"+review.prompt;
                 String answer=interaction.request("ci-review",List.of(details)).getFirst();
                 if (!Set.of("allow","block","allow_save","block_save").contains(answer))
@@ -2494,7 +2503,7 @@ final class McpToolset {
     }
 
     private static McpSchema.CallToolResult runPolicyResource(IniCommandGate policy, HandleRegistry registry,
-            String owner, String name, Map<String, Object> args, Optional<ExecutionContext> execution, ToolExecutor executor) {
+            String owner, String name, Map<String, Object> args, Optional<ExecutionContext> execution, ToolExecutor executor, InteractionProvider.Requester requester) {
         if (Set.of("sftp_close", "sftp_file_close", "sftp_file_read", "tunnel_close").contains(name)) {
             return registry.inSession(owner, () -> executor.execute(args));
         }
@@ -2531,7 +2540,7 @@ final class McpToolset {
             }
             var validated = java.util.Collections.unmodifiableMap(checked);
             if (policy.needsResourceApproval(context, request)) {
-                return requestPolicyApproval(policy, registry, owner, name, validated, context, executor, request);
+                return requestPolicyApproval(policy, registry, owner, name, validated, context, executor, requester, request);
             }
             return registry.inSession(owner, () -> executor.execute(validated));
         } catch (ToolPermissionDenied denied) {
@@ -2558,13 +2567,13 @@ final class McpToolset {
 
     private static McpSchema.CallToolResult requestPolicyApproval(IniCommandGate policy, HandleRegistry registry,
             String owner, String name, Map<String, Object> args, ExecutionContext context, ToolExecutor executor,
-            IniCommandGate.Approval approval) {
+            InteractionProvider.Requester requester, IniCommandGate.Approval approval) {
         var broker = policy.broker();
         var ssh = registry.ssh(context.sshHandle()).orElse(null);
         if (broker == null || ssh == null || owner == null) return error("A trusted interaction provider is required.");
         try {
             var request = broker.startShellWithResult(owner, context.targetHost(), context.targetPort(), context.identity(),
-                    ssh.getConnection().getHostKey().getFingerprint(), null, interaction -> {
+                    ssh.getConnection().getHostKey().getFingerprint(), null, requester, interaction -> {
                 String instruction = "Approve " + name + ": " + approval.value()
                         + ". Broader rule: " + approval.directive() + " = " + approval.wildcard()
                         + (context.privilegeChain().isEmpty() ? "" : " via " + String.join(" / ", context.privilegeChain()));

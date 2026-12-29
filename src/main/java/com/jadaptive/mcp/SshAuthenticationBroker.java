@@ -83,6 +83,10 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     InteractionProvider.Requests providerRequests() {
         return new InteractionProvider.Requests() {
+            public InteractionProvider.Requester requester(String id) {
+                var request = local(id);
+                return request == null ? null : request.requester;
+            }
             public java.util.Optional<String> bridgeProfile(String id) {
                 var request = local(id);
                 if (request == null || request.owner == null || !request.owner.matches("bridge:prf_[0-9a-f]{64}"))
@@ -234,11 +238,17 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     synchronized Request startShellWithResult(String owner, String host, int port, String username,
             String fingerprint, Runnable closeShell, ShellHandleAttempt attempt) {
+        return startShellWithResult(owner, host, port, username, fingerprint, closeShell, null, attempt);
+    }
+
+    synchronized Request startShellWithResult(String owner, String host, int port, String username,
+            String fingerprint, Runnable closeShell, InteractionProvider.Requester requester, ShellHandleAttempt attempt) {
         if (closed || requests.size() >= 256 || !slots.tryAcquire()) {
             throw new IllegalStateException("SSH authentication is at capacity");
         }
         var request = new Request(owner, host, port, username, null, null, "ssh_operation_status");
         request.verifiedHost(fingerprint);
+        request.requester = requester;
         request.abort = closeShell;
         requests.put(request.id, request);
         workers.submit(() -> {
@@ -265,10 +275,16 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     synchronized Request startInput(String owner, String host, int port, String username, String fingerprint,
             ShellInput specification, ManagedShellProcess process, InputAudit inputAudit) {
+        return startInput(owner,host,port,username,fingerprint,specification,process,inputAudit,null);
+    }
+
+    synchronized Request startInput(String owner, String host, int port, String username, String fingerprint,
+            ShellInput specification, ManagedShellProcess process, InputAudit inputAudit, InteractionProvider.Requester requester) {
         if (closed || provider == null || requests.size() >= 256 || !slots.tryAcquire())
             throw new IllegalStateException("Secure interaction unavailable");
         var request = new Request(owner, host, port, username, null, inputAudit, "shell_process_input_complete");
         request.verifiedHost(fingerprint);
+        request.requester = requester;
         request.input = specification.prompt();
         long ttl = Math.min(lifetime.toMillis(), specification.timeoutSeconds() * 1000L);
         request.deadline = Instant.now().plusMillis(ttl);
@@ -375,6 +391,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         private final int port;
         private final String username;
         private InteractionProvider.InputPrompt input;
+        private InteractionProvider.Requester requester;
         private Instant deadline = Instant.now().plus(lifetime);
         private String status = "processing";
         private String failureReason = "";

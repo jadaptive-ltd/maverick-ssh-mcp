@@ -64,8 +64,8 @@ final class SecureRelayProvider implements InteractionProvider {
         }
         String context = describe(c);
         if (c.input()!=null) context+="\n"+c.input().title()+"\n"+c.input().description()+"\n"+c.input().command();
-        var request = approval ? source.approval(channel,context+(hostKey ? "" : "\nAllow once only?"))
-                               : source.input(channel,context);
+        var request = source.request(channel,approval ? RelaySource.Grant.approval : RelaySource.Grant.input,
+                context+(approval && !hostKey ? "\nAllow once only?" : ""),c.expiresAt().toEpochMilli());
         boolean received = false;
         try {
             while (current(requests,c)) {
@@ -102,7 +102,7 @@ final class SecureRelayProvider implements InteractionProvider {
         String where = c.username()+"@"+c.host()+":"+c.port();
         String label = c.fields().getFirst().label();
         if (SshAuthenticationBroker.hostKeyChoices(c.method()).isEmpty())
-            return c.method()+" for "+where+"\nHost fingerprint: "+c.hostFingerprint()+"\n"+label;
+            return c.method()+" for "+where+"\n"+label;
         boolean changed = "host-key-changed".equals(c.method());
         return (changed ? "WARNING: SSH HOST KEY CHANGED" : "NEW SSH HOST KEY")
                 +"\n"+where+"\nPresented fingerprint: "+c.hostFingerprint()+"\n"

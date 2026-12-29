@@ -36,7 +36,10 @@ public interface InteractionProvider {
     }
 
     /** The trusted provider may inspect each challenge and submit responses until its expiry. */
+    record Requester(String registered, String reported) {}
+
     interface Requests {
+        default Requester requester(String id) { return null; }
         /** Authenticated forwarding profile, absent for direct or legacy sessions. */
         default Optional<String> bridgeProfile(String requestId) { return Optional.empty(); }
 

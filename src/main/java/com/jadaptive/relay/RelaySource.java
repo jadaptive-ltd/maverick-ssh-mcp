@@ -194,13 +194,19 @@ public final class RelaySource {
     private void check(Channel c) {
         require(me.equals(c.owner) && origin.equals(c.origin) && !revoked.contains(c.id));
     }
-    private synchronized Request request(Channel c,Grant kind,String prompt) throws Exception {
+    private static final long REQUEST_MS = Duration.ofMinutes(5).toMillis();
+    private Request request(Channel c,Grant kind,String prompt) throws Exception {
+        return request(c,kind,prompt,now()+REQUEST_MS);
+    }
+    public synchronized Request request(Channel c,Grant kind,String prompt,long deadline) throws Exception {
         check(c);
         require(c.grant==Grant.both || c.grant==kind);
         var encrypted=new JWEObject(new JWEHeader.Builder(JWEAlgorithm.ECDH_ES,EncryptionMethod.A256GCM).build(),
             new Payload(Map.of("prompt",prompt)));
         encrypted.encrypt(new ECDHEncrypter(key(c.recipient.box)));
-        Request r=new Request(c,nonce(),kind,now()+60000);
+        long start=now();
+        require(deadline>start);
+        Request r=new Request(c,nonce(),kind,Math.min(deadline,start+REQUEST_MS));
         call("request",Map.of("id",r.id,"channel",c.id,"exp",r.expires,"kind",kind.name(),"data",encrypted.serialize()));
         return r;
     }

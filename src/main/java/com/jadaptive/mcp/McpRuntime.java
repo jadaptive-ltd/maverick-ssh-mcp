@@ -62,6 +62,7 @@ public final class McpRuntime implements AutoCloseable {
     private Consumer<ServletContextHandler> httpContextCustomizer;
     private Consumer<SshToolAudit> sshAudit;
     static final String AUDIT_SOURCE_IP = McpRuntime.class.getName() + ".sourceIp";
+    static final String RELAY_CLIENT = McpRuntime.class.getName() + ".relayClient";
     static final String AUDIT_BRIDGE = McpRuntime.class.getName() + ".bridge";
 
     public synchronized void setSshAudit(Consumer<SshToolAudit> audit) {
@@ -263,6 +264,7 @@ public final class McpRuntime implements AutoCloseable {
         return HttpServletStreamableServerTransportProvider.builder()
                 .jsonMapper(mcpJsonMapper).mcpEndpoint(normalizedEndpoint())
                 .contextExtractor(request -> io.modelcontextprotocol.common.McpTransportContext.create(java.util.Map.of(
+                        RELAY_CLIENT, Objects.toString(request.getAttribute(RELAY_CLIENT), ""),
                         AUDIT_ACTOR, Objects.requireNonNullElse(request.getAttribute(AUDIT_ACTOR), ""),
                         BRIDGE_CALLER, Objects.toString(request.getAttribute(BRIDGE_CALLER), ""),
                         AUDIT_SOURCE_IP, request.getRemoteAddr(),
@@ -537,6 +539,13 @@ public final class McpRuntime implements AutoCloseable {
                     request.setAttribute(BRIDGE_CALLER, caller);
                     var actors = httpRequest.getHeaders("X-Jadaptive-Audit");
                     try {
+                        var names = httpRequest.getHeaders("X-Jadaptive-Client");
+                        if (names.hasMoreElements()) {
+                            String encoded = names.nextElement();
+                            if (encoded.length() > 432 || names.hasMoreElements()) throw new IllegalArgumentException();
+                            request.setAttribute(RELAY_CLIENT, new String(java.util.Base64.getUrlDecoder().decode(encoded),
+                                    java.nio.charset.StandardCharsets.UTF_8));
+                        }
                         var actor = actors.hasMoreElements() ? SshToolAudit.Actor.decode(actors.nextElement())
                                 : new SshToolAudit.Actor(caller, "", "");
                         if (actors.hasMoreElements()) throw new IllegalArgumentException();

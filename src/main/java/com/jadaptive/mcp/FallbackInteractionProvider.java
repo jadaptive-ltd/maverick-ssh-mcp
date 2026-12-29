@@ -61,6 +61,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
             }
 
             @Override
+            public Requester requester(String id) {
+                return find(id).isPresent() ? requests.requester(id) : null;
+            }
+
+            @Override
             public Optional<String> bridgeProfile(String id) {
                 return find(id).flatMap(challenge -> requests.bridgeProfile(id));
             }
