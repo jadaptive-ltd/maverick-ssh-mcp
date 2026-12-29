@@ -227,12 +227,23 @@ runs in the current shell, including its working directory and environment.
 Use `ssh_exec` only when a separate, stateless SSH command is specifically
 needed. It cannot accept input after starting.
 
-Whenever a running command needs a value from the user, use Secure Relay
+Check whether the command needs terminal input or is polling a service.
+
+- **External approval** (GitHub CLI device flow). Share the public HTTPS
+  verification URL and the user-facing pairing code directly in chat.
+  Never share the underlying device token, private URLs or credentials.
+  Poll the same process with `shell_process_read` and check its exit status.
+  Do not open an input request, ask for OK or write to the terminal.
+- **Terminal input** (Google Cloud asking for a verification code). Send
+  the sign-in link through Secure Relay so the returned code goes directly
+  to the waiting process. Never request that code in chat.
+
+When the command needs a value from the user, use Secure Relay
 on its existing process handle. Each prompt requires a new approval.
 No launch flag or command restart is necessary. The same flow works for
 a process still running after a `shell_execute_and_output` timeout.
 
-Read the prompt with `shell_process_read`. Pass any sign-in URL and instructions in `displayFields` to `shell_process_request_input` with the returned `processHandle`. Show the user only the returned link to the
+Read the prompt with `shell_process_read`. For terminal input, pass the sign-in URL and instructions in `displayFields` to `shell_process_request_input` with the returned `processHandle`. Show the user only the returned link to the
 interaction page. It shows the SSH destination and full command. Check both
 before entering the value; the complete command is never truncated. The remote
 command receives the one line and can use it as intended. Only approve input

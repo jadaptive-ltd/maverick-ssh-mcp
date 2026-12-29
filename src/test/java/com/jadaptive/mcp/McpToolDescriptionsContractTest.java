@@ -95,7 +95,9 @@ class McpToolDescriptionsContractTest {
                     .build();
 
             try (McpSyncClient client = McpClient.sync(transport).build()) {
-                client.initialize();
+                var instructions = client.initialize().instructions();
+                assertTrue(instructions.contains("polls for external approval"));
+                assertTrue(instructions.contains("value typed back"));
                 List<McpSchema.Tool> tools = client.listTools().tools();
                 assertFalse(tools.isEmpty());
 
@@ -110,6 +112,9 @@ class McpToolDescriptionsContractTest {
                 var exec = toolsByName.get("shell_exec");
                 assertFalse(schemaMap(exec.inputSchema()).toString().contains("secureInput"));
                 assertTrue(exec.description().contains("shell_process_request_input"));
+                assertTrue(exec.description().contains("polls for external approval"));
+                assertTrue(toolsByName.get("shell_process_request_input").description()
+                        .contains("Never request a dummy acknowledgement"));
                 assertTrue(toolsByName.get("ssh_exec").description().contains("Default to shell_open"));
                 var input = toolsByName.get("shell_process_input_complete").annotations();
                 assertTrue(input.readOnlyHint());
