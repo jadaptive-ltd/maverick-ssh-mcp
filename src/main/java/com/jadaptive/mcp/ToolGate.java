@@ -8,6 +8,23 @@ import io.modelcontextprotocol.spec.McpSchema;
 
 public interface ToolGate {
 
+    @FunctionalInterface
+    interface ReviewDecision {
+        void resolve(boolean allow, String scope) throws Exception;
+    }
+
+    /** An out-of-band continuation, never a client-provided confirmation flag. */
+    final class ReviewRequired extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        final String prompt;
+        final transient ReviewDecision decision;
+        public ReviewRequired(String prompt, ReviewDecision decision) {
+            super("Human review required");
+            this.prompt=prompt;
+            this.decision=decision;
+        }
+    }
+
     Optional<String> verify(GatedTool tool, Map<String, Object> parameters) throws ToolPermissionDenied;
 
     /**

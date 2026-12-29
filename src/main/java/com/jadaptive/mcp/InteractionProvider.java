@@ -11,6 +11,8 @@ public interface InteractionProvider {
     /** Select the delivery route before publishing a challenge. */
     default void prepareInteraction(String requestId) {}
 
+    default boolean secureReview(String id) { return false; }
+
     String name();
 
     AutoCloseable start(Requests requests) throws IOException;

@@ -25,6 +25,7 @@ import com.sshtools.client.sftp.SftpHandle;
 import com.sshtools.common.forwarding.ForwardingHandle;
 
 public final class HandleRegistry implements Closeable {
+    SshAuthenticationBroker reviewBroker;
 
     static final Duration AUDIT_TOMBSTONE_RETENTION = Duration.ofMinutes(5);
     static final int AUDIT_TOMBSTONE_LIMIT = 256;

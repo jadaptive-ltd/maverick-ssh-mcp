@@ -520,7 +520,9 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     }
                 }
                 this.method = method;
-                this.prompts = (method.equals(IniCommandGate.APPROVAL) || isHostKeyMethod(method)) ? List.copyOf(prompts)
+                boolean review = method.startsWith("ci-");
+                if (review && (provider == null || !provider.secureReview(id))) throw new IllegalStateException();
+                this.prompts = (review || method.equals(IniCommandGate.APPROVAL) || isHostKeyMethod(method)) ? List.copyOf(prompts)
                         : prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
                 if (provider != null) provider.prepareInteraction(id);
                 challenge = LocalAccessStore.randomToken();
@@ -560,6 +562,12 @@ final class SshAuthenticationBroker implements AutoCloseable {
             synchronized (this) {
                 if (!awaiting() || !this.challenge.equals(challenge) || values.size() != prompts.size()
                         || (save && (vault == null || pendingCredential == null))) return false;
+                if (method.startsWith("ci-") && (remember || save || values.size()!=1 ||
+                        !(switch (method) {
+                            case "ci-review" -> List.of("allow","block","allow_save","block_save");
+                            case "ci-allow","ci-block" -> List.of("once","global","node","ssh_account");
+                            default -> List.of();
+                        }).contains(values.getFirst()))) return false;
                 var choices = hostKeyChoices(method);
                 if (!choices.isEmpty() && !choices.contains(values.getFirst())) return false;
                 if (IniCommandGate.APPROVAL.equals(method)

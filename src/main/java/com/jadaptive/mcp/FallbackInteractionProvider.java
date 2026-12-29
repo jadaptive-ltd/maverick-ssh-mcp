@@ -25,6 +25,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
         return "local-with-alternative";
     }
 
+    @Override
+    public boolean secureReview(String id) {
+        return remote(id) && alternative.secureReview(id);
+    }
+
     private boolean remote(String id) {
         return routes.computeIfAbsent(id, ignored -> available.getAsBoolean());
     }

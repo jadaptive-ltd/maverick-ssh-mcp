@@ -2432,8 +2432,64 @@ final class McpToolset {
                 }
             }
         }
+        catch (ToolGate.ReviewRequired review) {
+            return reviewOperation(review,toolGate,registry,owner,executor,args,gatedTool.orElseThrow(),toolName);
+        }
         catch (ToolPermissionDenied e) {
             return blocked(toolName, defaultString(e.getMessage(), "Permission denied for tool: " + toolName));
+        }
+    }
+
+    private static McpSchema.CallToolResult reviewOperation(ToolGate.ReviewRequired review, ToolGate gate,
+            HandleRegistry registry, String owner, ToolExecutor executor, Map<String,Object> args,
+            StandardGatedTool tool, String name) {
+        var context=registry.executionContext(args).orElse(null);
+        var broker=registry.reviewBroker;
+        if (context==null || broker==null || owner==null || !owner.matches("bridge:prf_[0-9a-f]{64}"))
+            return blocked(name,"A verified Command Bridge profile is required.");
+        var ssh=registry.ssh(context.sshHandle()).orElse(null);
+        if (ssh==null) return blocked(name,"SSH session unavailable.");
+        try {
+            var request=broker.startShellWithResult(owner,context.targetHost(),context.targetPort(),context.identity(),
+                    ssh.getConnection().getHostKey().getFingerprint(),null,interaction -> {
+                String details="Tool: "+name+"\nPrivilege chain: "+context.privilegeChain()+"\n"+review.prompt;
+                String answer=interaction.request("ci-review",List.of(details)).getFirst();
+                if (!Set.of("allow","block","allow_save","block_save").contains(answer))
+                    throw new IllegalArgumentException();
+                boolean allow=answer.startsWith("allow");
+                String choice=answer.endsWith("_save")
+                        ? interaction.request(allow?"ci-allow":"ci-block",List.of(details)).getFirst() : "once";
+                if (!Set.of("once","global","node","ssh_account").contains(choice))
+                    throw new IllegalArgumentException();
+                String scope="once".equals(choice)?null:choice.toUpperCase(java.util.Locale.ROOT);
+                return () -> registry.inSession(owner, () -> {
+                    java.util.function.Supplier<McpSchema.CallToolResult> run=() -> {
+                        if (!registry.handlesBelongTo(args,owner) || registry.executionContext(args).filter(context::equals).isEmpty()
+                                || !gate.enforcesCommandBoundary() || CommandBoundary.check(name,args,registry).isPresent())
+                            return blocked(name,"The reviewed session changed.");
+                        try { review.decision.resolve(allow,scope); }
+                        catch (Exception failed) { return blocked(name,"The decision could not be verified. Execution denied."); }
+                        if (!allow) return blocked(name,"Blocked in Secure Relay.");
+                        var started=java.time.Instant.now();
+                        McpSchema.CallToolResult result=null;
+                        try { result=executor.execute(args); return result; }
+                        finally {
+                            try { gate.completed(tool,args,result,started,java.time.Instant.now()); }
+                            catch (RuntimeException ignored) { }
+                        }
+                    };
+                    var result=registry.terminalHandle(args)==null?run.get():registry.useTerminal(args,run,
+                            ()->error("The reviewed terminal is unavailable."));
+                    return Map.<String,Object>of("commandFailed",Boolean.TRUE.equals(result.isError()),
+                            "commandResult",result.structuredContent()!=null?result.structuredContent():
+                                    result.content().stream().filter(McpSchema.TextContent.class::isInstance)
+                                    .map(McpSchema.TextContent.class::cast).map(McpSchema.TextContent::text).toList());
+                });
+            });
+            return ok(request.initialSnapshot());
+        } catch (Exception e) {
+            if(e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return blocked(name,"Secure Relay approval unavailable.");
         }
     }
 
