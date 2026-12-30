@@ -109,6 +109,8 @@ class McpToolDescriptionsContractTest {
 
                 for (String old : List.of("shell_request_input", "ssh_auth_complete", "ssh_auth_status",
                         "ssh_auth_cancel", "ssh_approval_complete")) assertFalse(toolsByName.containsKey(old));
+                assertTrue(toolsByName.containsKey("secure_relay_form"));
+                assertFalse(toolsByName.get("secure_relay_form").annotations().readOnlyHint());
                 var exec = toolsByName.get("shell_exec");
                 assertFalse(schemaMap(exec.inputSchema()).toString().contains("secureInput"));
                 assertTrue(exec.description().contains("shell_process_request_input"));

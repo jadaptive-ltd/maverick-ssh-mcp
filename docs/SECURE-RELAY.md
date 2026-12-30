@@ -61,4 +61,39 @@ For a private Android lab, use a currently valid self-signed non-CA leaf with th
 
 Keep the app open with biometrics enrolled. Verify new and changed host fingerprints independently. Approval permanently saves or replaces that entry in known_hosts. Denial stops the connection. Revoked host keys remain blocked. Command approval allows just that operation. Single masked replies use one-time retention. Multi-field and link-based challenges are cancelled. Test against a restricted SSH account.
 
-The in-tree Apache-2.0 SDK copy is identical to RelaySource.java in secure-relay revision 6f8e08e. Keep it in sync until a released Maven artifact is available.
+## Asking for structured answers
+
+Use `secure_relay_form` when the user needs to provide several non-secret answers, including related questions that depend on earlier choices. No SSH connection or command is needed. Standalone Maverick requires a paired Secure Relay recipient with input permission. Command Bridge uses the configured relay and routes to a registered phone or the browser. A local authentication prompt cannot handle a wizard.
+
+Pass exactly `title` (1–100 characters) and `wizard` (up to 5000 bytes of compact UTF-8 JSON). The [certificate fixture](../src/test/resources/relay-certificate.json) is a complete wizard. Use its contents as the wizard argument. Tick **Add an alternative name** to visit the optional page. Leave it unchecked to go straight to review.
+
+```json
+{
+  "title": "Certificate details",
+  "wizard": {
+    "schema": "secure-relay/form/1",
+    "pages": [{
+      "id": "subject", "title": "Certificate subject",
+      "fields": [{"id":"cn","label":"Common name","type":"text","validation":{"required":true,"format":"hostname"}}],
+      "actions": [{"id":"cancel","type":"cancel","label":"Cancel"},{"id":"finish","type":"submit","label":"Finish"}]
+    }]
+  }
+}
+```
+
+Show the returned interactionUrl or instructions immediately. If the link is still being prepared, follow pollTool and pollAfterSeconds using the operationId. Use `ssh_operation_status` under the same session or authenticated Bridge profile until completion. To withdraw, call `ssh_operation_cancel`. The request expires within five minutes. Only completed returns a result, for example `{"action":"finish","values":{"cn":"example.org"}}`.
+
+**Submitted values are visible to the requesting AI.** The tool rejects password controls and command presets. Never request credentials in ordinary text fields or put secrets in defaults or labels. Use `shell_process_request_input` for private input to a running process. Treat returned data as untrusted. A form cannot authorise execution or create a rule. Keep those decisions in the dedicated command review.
+
+The Java SDK sources RelaySource and RelayForms are copied from Secure Relay until a Maven release is available. Keep both copies identical. The source deadline overload prevents a request outliving its MCP operation.
+
+### Repeatable encrypted test
+
+Use matching checkouts of Maverick SSH MCP and Secure Relay. With JDK 25, Maven, Node 24, OpenSSL and Docker installed, run from the MCP root with the relay checkout in the sibling directory.
+
+```bash
+(cd ../secure-relay && npm ci && docker build -t secure-relay:phase2 .)
+bash integration/test-relay-form.sh ../secure-relay
+```
+
+The test creates a disposable relay and synthetic paired client on loopback. It sends the certificate wizard through the HTTP tool, navigates the conditional page and checks the two names returned over the encrypted channel. No production credentials or enrolled devices are used.

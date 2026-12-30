@@ -17,6 +17,7 @@ final class SecureRelayProvider implements InteractionProvider {
         this.channel = channel;
     }
 
+    public boolean supportsForms(String id) { return channel.grant()!=RelaySource.Grant.approval; }
     public String name() { return "secure-relay-v2"; }
     public String userInstruction(String id) { return "Respond on the paired Secure Relay device."; }
 
@@ -62,9 +63,11 @@ final class SecureRelayProvider implements InteractionProvider {
             requests.cancel(c.requestId());
             return;
         }
-        String context = describe(c);
+        String context = c.wizard()==null ? describe(c)
+                : "Answers are sent to the AI. Do not enter passwords, keys or other secrets.\n"+c.fields().getFirst().label();
         if (c.input()!=null) context+="\n"+c.input().title()+"\n"+c.input().description()+"\n"+c.input().command();
-        var request = source.request(channel,approval ? RelaySource.Grant.approval : RelaySource.Grant.input,
+        var request = c.wizard()!=null ? source.form(channel,context,c.wizard(),c.expiresAt().toEpochMilli())
+                : source.request(channel,approval ? RelaySource.Grant.approval : RelaySource.Grant.input,
                 context+(approval && !hostKey ? "\nAllow once only?" : ""),c.expiresAt().toEpochMilli());
         boolean received = false;
         try {
@@ -82,7 +85,7 @@ final class SecureRelayProvider implements InteractionProvider {
                 var values = hostKey ? hostAnswer(c,answer.approved()) : approval
                     ? Map.of(c.fields().get(0).id(),answer.approved() ? "once" : "reject",
                              c.fields().get(1).id(),"")
-                    : Map.of(c.fields().get(0).id(),answer.input());
+                    : Map.of(c.fields().get(0).id(),c.wizard()==null ? answer.input() : McpToolsetHelpers.asJson(answer.form()));
                 if (!requests.respond(c.requestId(),c.challengeId(),values,Retention.ONCE) && current(requests,c))
                     requests.cancel(c.requestId());
                 return;

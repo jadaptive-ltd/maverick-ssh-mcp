@@ -11,6 +11,13 @@ final class InteractionJsonCheck {
 
     static void run() {
         var mapper = new ObjectMapper();
+        var form=new AiForm(Map.of("title","Example","wizard",Map.of("schema","secure-relay/form/1",
+                "pages",List.of(Map.of("id","subject","title","Subject",
+                "fields",List.of(Map.of("id","cn","label","Common name","type","text")),
+                "actions",List.of(Map.of("id","finish","label","Finish","type","submit")))))));
+        require(form.result("""
+                {"action":"finish","values":{"cn":"example.org"}}
+                """).get("values").equals(Map.of("cn","example.org")),"AI form reply");
         var prompt = new InteractionProvider.InputPrompt("Enter command", null,
                 "printf fixture", "LF", List.of(new InteractionProvider.Link("Help", "https://example.invalid/help")));
         var challenge = new InteractionProvider.Challenge("request-1", "challenge-1", "pending",

@@ -16,7 +16,7 @@ final class ToolEffects {
             case "ssh_operation_cancel", "ssh_close", "shell_close", "shell_process_cancel",
                     "socket_close", "socket_listen_close", "tunnel_close", "sftp_close",
                     "sftp_file_close" -> hints(false, true, false);
-            case "ssh_connect", "shell_open", "sftp_open", "sftp_cd", "sftp_mkdir",
+            case "secure_relay_form", "ssh_connect", "shell_open", "sftp_open", "sftp_cd", "sftp_mkdir",
                     "sftp_symlink", "socket_open", "socket_listen_open", "socket_listen_accept",
                     "tunnel_open_local", "tunnel_open_remote", "sshteam_register",
                     "sshteam_register_poll", "cmdintelligence_register", "cmdintelligence_register_poll" -> hints(false, false, true);

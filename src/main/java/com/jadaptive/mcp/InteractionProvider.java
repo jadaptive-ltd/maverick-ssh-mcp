@@ -11,6 +11,8 @@ public interface InteractionProvider {
     /** Select the delivery route before publishing a challenge. */
     default void prepareInteraction(String requestId) {}
 
+    default boolean supportsForms(String id) { return false; }
+
     default boolean secureReview(String id) { return false; }
 
     String name();
@@ -74,7 +76,13 @@ public interface InteractionProvider {
 
     record Challenge(String requestId, String challengeId, String status, String method,
             String host, int port, String username, String hostFingerprint, Instant expiresAt,
-            List<Field> fields, List<Retention> retentionOptions, boolean saveFailed, InputPrompt input) {
+            List<Field> fields, List<Retention> retentionOptions, boolean saveFailed, InputPrompt input, Map<String,Object> wizard) {
+        public Challenge(String requestId, String challengeId, String status, String method,
+                String host, int port, String username, String hostFingerprint, Instant expiresAt,
+                List<Field> fields, List<Retention> retentionOptions, boolean saveFailed, InputPrompt input) {
+            this(requestId, challengeId, status, method, host, port, username, hostFingerprint,
+                    expiresAt, fields, retentionOptions, saveFailed, input, null);
+        }
         public Challenge(String requestId, String challengeId, String status, String method,
                 String host, int port, String username, String hostFingerprint, Instant expiresAt,
                 List<Field> fields, List<Retention> retentionOptions, boolean saveFailed) {

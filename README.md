@@ -352,6 +352,8 @@ Open mode permits any destination for an otherwise authorised MCP client.
 
 ## Secure Relay
 
+Use [secure_relay_form](docs/SECURE-RELAY.md#asking-for-structured-answers) for non-secret structured input and conditional wizards without starting a command.
+
 [Pair a phone with a self-hosted relay](docs/SECURE-RELAY.md) to review new and changed SSH host keys, approve individual commands and answer private prompts. Enable this explicitly with `--secure-relay` on a single-operator MCP process.
 
 ## Where the trust sits

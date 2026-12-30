@@ -246,10 +246,25 @@ final class SshAuthenticationBroker implements AutoCloseable {
 
     synchronized Request startShellWithResult(String owner, String host, int port, String username,
             String fingerprint, Runnable closeShell, InteractionProvider.Requester requester, ShellHandleAttempt attempt) {
+        return startOperation(owner,host,port,username,fingerprint,closeShell,requester,null,attempt);
+    }
+
+    synchronized Request startForm(String owner, InteractionProvider.Requester requester, AiForm form) {
+        if (owner==null || owner.isBlank() || provider==null) throw new IllegalStateException();
+        return startOperation(owner,"",0,"","",null,requester,form,interaction -> {
+            String reply=interaction.request("relay-form",List.of(form.title)).getFirst();
+            return () -> form.result(reply);
+        });
+    }
+
+    private Request startOperation(String owner,String host,int port,String username,String fingerprint,
+            Runnable closeShell,InteractionProvider.Requester requester,AiForm form,ShellHandleAttempt attempt) {
         if (closed || requests.size() >= 256 || !slots.tryAcquire()) {
             throw new IllegalStateException("SSH authentication is at capacity");
         }
         var request = new Request(owner, host, port, username, null, null, "ssh_operation_status");
+        request.form=form;
+        if(form!=null && lifetime.toSeconds()>300) request.deadline=Instant.now().plusSeconds(300);
         request.verifiedHost(fingerprint);
         request.requester = requester;
         request.abort = closeShell;
@@ -266,7 +281,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         timer.schedule(() -> {
             request.fail("expired");
             retire(request);
-        }, lifetime.toMillis(), TimeUnit.MILLISECONDS);
+        }, form==null ? lifetime.toMillis() : Math.min(lifetime.toMillis(),300_000), TimeUnit.MILLISECONDS);
         return request;
     }
 
@@ -427,6 +442,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
         }
 
         // Bind the operation at creation. Prompts can change or disappear while the request runs.
+        private AiForm form;
         final String pollTool;
 
         Request(String owner, String host, int port, String username, ConnectionAudit connectionAudit,
@@ -513,7 +529,9 @@ final class SshAuthenticationBroker implements AutoCloseable {
             CompletableFuture<List<String>> answer;
             synchronized (this) {
                 if (!"processing".equals(status) || rounds >= 8 || prompts.size() > 8
-                        || (fingerprint.isBlank() && !isHostKeyMethod(method))) {
+                        || (form==null && fingerprint.isBlank() && !isHostKeyMethod(method))
+                        || ("relay-form".equals(method) != (form!=null))
+                        || (form!=null && !provider.supportsForms(id))) {
                     throw new IllegalStateException("Authentication challenge cannot be accepted");
                 }
                 if (method.equals("password")) {
@@ -634,7 +652,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             }
             return new InteractionProvider.Challenge(id, challenge, (awaiting() && rounds == 1 ? "authentication_required" : status),
                     method, host, port, username, isHostKeyMethod(method) ? presentedFingerprint : fingerprint,
-                    deadline, fields, retention, saveFailed, input);
+                    deadline, fields, retention, saveFailed, input, form==null ? null : form.wizard);
         }
 
         boolean answerFields(String challenge, Map<String, String> values,
@@ -669,10 +687,12 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 values.put("failureReason", failureReason);
             }
             values.put("requestId", id);
-            values.put("host", host);
-            values.put("port", port);
-            values.put("username", username);
-            values.put("authenticationMethod", method);
+            if (form==null) {
+                values.put("host", host);
+                values.put("port", port);
+                values.put("username", username);
+                values.put("authenticationMethod", method);
+            }
             long expiresIn = Math.max(0, Duration.between(Instant.now(), deadline).toSeconds());
             if (!executing) values.put("expiresIn", expiresIn);
             if ((awaiting() || "processing".equals(status)) && (executing || expiresIn > 0)) {
@@ -697,6 +717,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 values.put("message", "Show the user the approval link or instructions immediately. Only the user can approve. "
                         + "Poll " + pollTool + " automatically at pollAfterSeconds intervals without waiting for a chat reply. "
                         + "Stop on expiry, cancellation, failure or unavailable request. The poll returns the final result.");
+                if (form!=null) values.put("message","Show the form link or instructions now. Poll ssh_operation_status with operationId until terminal. Never ask for secrets.");
                 if (input != null) values.put("message", "Show the secure input link. Never request input in chat. Poll " + pollTool + " until completed or terminal failure, then check shell_process_status.");
             } else if ("processing".equals(status)) {
                 values.put("message", "The SSH operation is still running. Poll " + pollTool + " automatically after pollAfterSeconds while pending.");
@@ -713,7 +734,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
             if (result.containsKey("authenticationUrl"))
                 result.put("interactionUrl", result.remove("authenticationUrl"));
             if (awaiting() && !"processing".equals(result.get("status"))) {
-                result.put("status", input != null ? "awaiting_input" :
+                result.put("status", form!=null || input != null ? "awaiting_input" :
                         pollTool.equals("ssh_operation_status") ? "pending_approval" : "interaction_required");
             } else if ("authenticated".equals(status) || "delivered".equals(status)) {
                 result.put("status", "completed");

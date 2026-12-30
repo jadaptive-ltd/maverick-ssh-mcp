@@ -1,0 +1,35 @@
+{
+  "schema": "secure-relay/form/1",
+  "pages": [
+    {
+      "id": "subject", "title": "Certificate subject",
+      "fields": [
+        {"type":"text","id":"cn","label":"Common name","validation":{"required":true,"format":"hostname"}},
+        {"type":"checkbox","id":"extra","label":"Add an alternative name","submit":false}
+      ],
+      "actions": [
+        {"type":"cancel","id":"cancel","label":"Cancel"},
+        {"type":"next","id":"next","label":"Next"}
+      ]
+    },
+    {
+      "id": "alternative", "title": "Subject alternative name",
+      "visibleWhen": {"field":"extra","equals":"true"},
+      "fields": [
+        {"type":"text","id":"san","label":"Alternative name","validation":{"required":true,"format":"hostname"}}
+      ],
+      "actions": [
+        {"type":"back","id":"back","label":"Back"},
+        {"type":"next","id":"next","label":"Next"}
+      ]
+    },
+    {
+      "id":"confirm","title":"Check certificate details",
+      "fields":[{"type":"summary","fields":["cn","san"]}],
+      "actions":[
+        {"type":"back","id":"back","label":"Back"},
+        {"type":"submit","id":"finish","label":"Finish"}
+      ]
+    }
+  ]
+}

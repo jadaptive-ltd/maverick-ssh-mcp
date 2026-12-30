@@ -30,6 +30,11 @@ final class FallbackInteractionProvider implements InteractionProvider {
         return remote(id) && alternative.secureReview(id);
     }
 
+    @Override
+    public boolean supportsForms(String id) {
+        return remote(id) && alternative.supportsForms(id);
+    }
+
     private boolean remote(String id) {
         return routes.computeIfAbsent(id, ignored -> available.getAsBoolean());
     }

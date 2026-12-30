@@ -32,6 +32,7 @@ public enum StandardGatedTool implements GatedTool {
     SHELL_EXEC_WITH_PASSWORD_PROMPT("shell_exec_with_password_prompt"),
     SHELL_OPEN_CHILD("shell_open_child"),
     SHELL_PROCESS_READ("shell_process_read"),
+    SECURE_RELAY_FORM("secure_relay_form"),
     SHELL_REQUEST_INPUT("shell_process_request_input"),
     SHELL_PROCESS_WRITE("shell_process_write"),
     SHELL_PROCESS_STATUS("shell_process_status"),

@@ -14,6 +14,7 @@ when the check finishes.
 | Credential vault and HSM config | `AuthHsmConfiguration.open`, `AuthCredentialVault.save/read` | software provider reopen, encrypted envelope, nullable/list fields, rejected legacy setting |
 | OAuth registration persistence | [`OAuthJsonCheck`](src/main/java/com/jadaptive/mcp/oauth/OAuthJsonCheck.java), `OAuthClientStore` | exact registration representation, client reopen, empty redirects and null root rejection |
 | MCP protocol | [`ProtocolJsonCheck`](src/main/java/com/jadaptive/mcp/ProtocolJsonCheck.java), external `McpJsonMapper`, `McpToolsetHelpers` | schema definitions/required flags, typed request/result round trips, nullable structured result, denied result |
+| Structured AI forms | `AiForm`, `InteractionJsonCheck` | schema round trip, allowed submitted fields, validated result |
 | Interaction responses | [`InteractionJsonCheck`](src/main/java/com/jadaptive/mcp/InteractionJsonCheck.java), `LocalInteractionProvider.form` | nested prompt/link/field shape, retention values |
 | Legacy update cache | `UpdateService.versionFromJson` | string and null versions, malformed JSON rejection |
 

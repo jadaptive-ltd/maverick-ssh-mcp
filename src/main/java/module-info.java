@@ -25,6 +25,7 @@ module com.jadaptive.mcp {
 	requires io.modelcontextprotocol.sdk.mcp.core;
 	requires transitive com.sshteam.lib.hsm;
 	exports com.jadaptive.mcp;
+    exports com.jadaptive.relay;
 	
 	uses io.modelcontextprotocol.json.McpJsonMapperSupplier;
 	uses McpToolsetExtensions;
