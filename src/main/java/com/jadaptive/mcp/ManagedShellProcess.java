@@ -34,6 +34,10 @@ final class ManagedShellProcess {
         default boolean disconnected() { return false; }
         void close();
     }
+
+    synchronized String command() {
+        return command;
+    }
     private ProcessStreams streams;
     private String command;
     private SshAuthenticationBroker.Request input;
@@ -43,12 +47,18 @@ final class ManagedShellProcess {
     private StreamOutput stdoutFilter;
     private StreamOutput stderrFilter;
     private StreamOutput mergedFilter;
+    private AutoCloseable secretEnvironment;
 
     private Runnable closeOnAbort;
     private boolean cancelling;
 
     // Capture the command when it starts. Never trust a later tool argument to identify it.
     void startCommand(ShellProcess value, String command, Runnable closeTerminal) throws IOException {
+        startCommand(value, command, closeTerminal, java.util.List.of(), null);
+    }
+
+    void startCommand(ShellProcess value, String command, Runnable closeTerminal,
+            java.util.Collection<String> secretValues, AutoCloseable environment) throws IOException {
         var shell = value.getShell();
         var charset = Charset.forName(shell.getCharacterEncoding());
         var stdin = value.getOutputStream();
@@ -63,6 +73,7 @@ final class ManagedShellProcess {
             if (ended != 0) return;
             process = value;
             closeOnAbort = closeTerminal;
+            secretEnvironment = environment;
             startStreams(new ProcessStreams() {
                 public java.io.InputStream stdout() { return stdout; }
                 public java.io.InputStream stderr() { return java.io.InputStream.nullInputStream(); }
@@ -73,7 +84,7 @@ final class ManagedShellProcess {
                 public Charset charset() { return charset; }
                 // The parent terminal is reusable after normal EOF.
                 public void close() {}
-            }, command);
+            }, command, ShellInput.outputPolicy(), secretValues);
         }
     }
 
@@ -87,6 +98,11 @@ final class ManagedShellProcess {
     }
 
     void startStreams(ProcessStreams channel, String command, ShellInput.OutputPolicy outputPolicy) {
+        startStreams(channel, command, outputPolicy, java.util.List.of());
+    }
+
+    void startStreams(ProcessStreams channel, String command, ShellInput.OutputPolicy outputPolicy,
+            java.util.Collection<String> secretValues) {
         final StreamOutput stdout;
         final StreamOutput stderr;
         synchronized (this) {
@@ -97,6 +113,13 @@ final class ManagedShellProcess {
             mergedFilter = new StreamOutput(outputPolicy, null);
             stdoutFilter = stdout = new StreamOutput(outputPolicy, mergedFilter);
             stderrFilter = stderr = new StreamOutput(outputPolicy, mergedFilter);
+            for (String value : secretValues) {
+                if (value == null || value.isEmpty()) throw new IllegalArgumentException("Invalid secret value");
+                stdout.activate(value);
+                stderr.activate(value);
+                mergedFilter.activateRedaction(value);
+            }
+            if (!secretValues.isEmpty() && outputPolicy == ShellInput.OutputPolicy.SUPPRESS) suppress = true;
             state = "running";
         }
         var err = Thread.startVirtualThread(() -> drain(channel.stderr(), stderr, channel.charset()));
@@ -254,7 +277,13 @@ final class ManagedShellProcess {
 
         private void activate(String value) {
             if (channel != null) channel.inputDelivered();
-            if (!closed && policy == ShellInput.OutputPolicy.REDACT) literals.add(value.toCharArray());
+            activateRedaction(value);
+        }
+
+        private void activateRedaction(String value) {
+            if (closed || policy != ShellInput.OutputPolicy.REDACT || value.isEmpty()) return;
+            literals.add(value.toCharArray());
+            if (value.contains("\n")) literals.add(value.replace("\n", "\r\n").toCharArray());
         }
 
         private void append(char[] data, int count) {
@@ -364,10 +393,30 @@ final class ManagedShellProcess {
         if (ended != 0) return;
         if (mergedFilter != null) mergedFilter.end();
         if ("exited".equals(result) && !suppress) display.finish();
+        Runnable closeTerminal = closeOnAbort;
         closeOnAbort = null;
+        boolean cleanupFailed = false;
+        if (secretEnvironment != null && (cancelling || !"exited".equals(result))) {
+            secretEnvironment = null;
+            cleanupFailed = !cancelling;
+        } else if (secretEnvironment != null) {
+            try {
+                secretEnvironment.close();
+            } catch (Exception failure) {
+                cleanupFailed = true;
+            } finally {
+                secretEnvironment = null;
+            }
+        }
+        if (cleanupFailed) {
+            result = "failed";
+            code = null;
+
+        }
         state = result;
         exitCode = code;
         ended = System.nanoTime();
+        if (cleanupFailed && closeTerminal != null) closeTerminal.run();
         process = null;
         if (streams != null) {
             var channel = streams;
@@ -454,6 +503,10 @@ final class ManagedShellProcess {
     }
 
     synchronized boolean interrupt() {
+        if (secretEnvironment != null) {
+            abort("cancelled");
+            return true;
+        }
         if (input != null) cancelling = true;
         if (streams != null && process == null) {
             finish("cancelled", null);

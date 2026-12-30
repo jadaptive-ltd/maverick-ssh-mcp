@@ -85,7 +85,7 @@ final class CommandBoundary {
         if (StandardGatedTool.SSH_EXEC.toolName().equals(toolName)) {
             return checkCommand(toolName, stringValue(args, "command"), true);
         }
-        if ("shell_process_request_input".equals(toolName)) {
+        if ("shell_process_request_input".equals(toolName) || "shell_process_inject_secret".equals(toolName)) {
             var process = registry.process(stringValue(args, "processHandle"));
             if (process == null || !process.acceptsSecureInput())
                 return Optional.of("Secure Relay requires a running command eligible for input with no other input request pending.");

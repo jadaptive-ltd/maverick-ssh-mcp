@@ -257,6 +257,44 @@ final class SshAuthenticationBroker implements AutoCloseable {
         });
     }
 
+    synchronized Request startManagedSecret(String owner, String host, int port, String username,
+            String fingerprint, Runnable abort, InteractionProvider.Requester requester,
+            ShellHandleAttempt attempt) {
+        return startOperation(owner, host, port, username, fingerprint, abort, requester, null, attempt);
+    }
+
+    synchronized Request startManagedSecretInput(String owner, String host, int port, String username,
+            String fingerprint, ManagedShellProcess process, InteractionProvider.Requester requester,
+            ShellHandleAttempt attempt) {
+        if (closed || provider == null || requests.size() >= 256 || !slots.tryAcquire())
+            throw new IllegalStateException("Secure interaction unavailable");
+        var request = new Request(owner, host, port, username, null, InputAudit.empty(), "ssh_operation_status");
+        request.verifiedHost(fingerprint);
+        request.requester = requester;
+        request.abort = process::cancelInput;
+        try {
+            process.reserveInput(request);
+        } catch (RuntimeException failure) {
+            slots.release();
+            throw failure;
+        }
+        requests.put(request.id, request);
+        workers.submit(() -> {
+            try {
+                request.finishShell(attempt.run(request));
+            } catch (Exception failure) {
+                request.fail("failed");
+            } finally {
+                slots.release();
+            }
+        });
+        timer.schedule(() -> {
+            request.fail("expired");
+            retire(request);
+        }, lifetime.toMillis(), TimeUnit.MILLISECONDS);
+        return request;
+    }
+
     private Request startOperation(String owner,String host,int port,String username,String fingerprint,
             Runnable closeShell,InteractionProvider.Requester requester,AiForm form,ShellHandleAttempt attempt) {
         if (closed || requests.size() >= 256 || !slots.tryAcquire()) {
@@ -560,7 +598,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                 this.method = method;
                 boolean review = method.startsWith("ci-");
                 if (review && (provider == null || !provider.secureReview(id))) throw new IllegalStateException();
-                this.prompts = (review || method.equals(IniCommandGate.APPROVAL) || isHostKeyMethod(method)) ? List.copyOf(prompts)
+                this.prompts = (review || method.equals(IniCommandGate.APPROVAL) || isHostKeyMethod(method)
+                        || method.startsWith("managed-secret-")) ? List.copyOf(prompts)
                         : prompts.stream().map(SshAuthenticationBroker::safePrompt).toList();
                 if (provider != null) provider.prepareInteraction(id);
                 challenge = LocalAccessStore.randomToken();
@@ -622,7 +661,8 @@ final class SshAuthenticationBroker implements AutoCloseable {
                     hostKeyFingerprint = presentedFingerprint;
                     hostKeyRejected = !hostKeyAccepted;
                 }
-                if (IniCommandGate.APPROVAL.equals(method) && "reject".equals(values.getFirst()))
+                if ((IniCommandGate.APPROVAL.equals(method) || "managed-secret-use".equals(method))
+                        && "reject".equals(values.getFirst()))
                     failureReason = "rejected";
                 status = "processing";
                 if (hostKeyAudit != null) {

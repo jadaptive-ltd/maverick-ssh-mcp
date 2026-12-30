@@ -157,6 +157,26 @@ final class AccessJsonCheck {
             require(!rawVault.contains("synthetic-vault-secret"), "credential vault encryption");
             var reopenedVault = AuthHsmConfiguration.open(hsm, root);
             require("synthetic-vault-secret".equals(reopenedVault.read(id).path("secret").asText()), "vault reopen");
+            var managed = AuthHsmConfiguration.openManagedSecrets(hsm, root);
+            var managedEntry = new ManagedSecrets.Entry("deployment", "Synthetic deployment value",
+                    "fixture@EXAMPLE.INVALID:22", "ASK", true);
+            managed.put(managedEntry, "synthetic-managed-secret");
+            require("synthetic-managed-secret".equals(
+                    managed.resolve("fixture@example.invalid:22", "deployment").value()),
+                    "managed secret reopen");
+            require("fixture@example.invalid:22".equals(managed.list().getFirst().account())
+                    && !managed.list().getFirst().toString().contains("synthetic-managed-secret"),
+                    "managed secret metadata");
+            try (var files = Files.list(root.resolve("managed-secrets"))) {
+                require(files.filter(path -> path.getFileName().toString().matches("[a-f0-9]{64}"))
+                        .allMatch(path -> {
+                            try {
+                                return !Files.readString(path).contains("synthetic-managed-secret");
+                            } catch (java.io.IOException failure) {
+                                throw new IllegalStateException(failure);
+                            }
+                        }), "managed secret encryption");
+            }
             expectFailureIo(() -> AuthHsmConfiguration.open(Map.of(
                     "MAVERICK_AUTH_VAULT_KEY_FILE", "legacy"), root), "legacy HSM setting");
 

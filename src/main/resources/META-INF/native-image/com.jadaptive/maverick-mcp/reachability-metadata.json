@@ -1,6 +1,18 @@
 {
   "reflection": [
     {
+      "type": "com.jadaptive.mcp.ManagedSecrets",
+      "allPublicConstructors": true,
+      "allPublicMethods": true,
+      "allDeclaredFields": true
+    },
+    {
+      "type": "com.jadaptive.mcp.ManagedSecrets$Entry",
+      "allPublicConstructors": true,
+      "allPublicMethods": true,
+      "allDeclaredFields": true
+    },
+    {
       "type": "com.jadaptive.mcp.InteractionProvider$InputPrompt",
       "allDeclaredConstructors": true,
       "allDeclaredMethods": true,

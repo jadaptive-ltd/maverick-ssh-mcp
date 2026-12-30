@@ -12,6 +12,7 @@ when the check finishes.
 | External SSH Teams/HSM bindings | [`TeamsStoreCheck`](src/main/java/com/jadaptive/mcp/TeamsStoreCheck.java), `SshTeamsDeviceStore`, `SshTeamsService` | legacy default and credentials, encryption, proof-key and registration reopen |
 | SSH persistence and grants | [`AccessJsonCheck`](src/main/java/com/jadaptive/mcp/AccessJsonCheck.java), `FileLocalAccessStore`, `SshServerAccess`, `DirectMcpTokens` | populated account, nullable credentials, legacy grant ID, encrypted reopen, token authentication/revocation, malformed-state preservation |
 | Credential vault and HSM config | `AuthHsmConfiguration.open`, `AuthCredentialVault.save/read` | software provider reopen, encrypted envelope, nullable/list fields, rejected legacy setting |
+| Managed secret vault | `ManagedSecrets`, `AuthHsmConfiguration.openManagedSecrets` | encrypted metadata/value persistence, normalized account reopen, and value-free persisted/listed representations |
 | OAuth registration persistence | [`OAuthJsonCheck`](src/main/java/com/jadaptive/mcp/oauth/OAuthJsonCheck.java), `OAuthClientStore` | exact registration representation, client reopen, empty redirects and null root rejection |
 | MCP protocol | [`ProtocolJsonCheck`](src/main/java/com/jadaptive/mcp/ProtocolJsonCheck.java), external `McpJsonMapper`, `McpToolsetHelpers` | schema definitions/required flags, typed request/result round trips, nullable structured result, denied result |
 | Structured AI forms | `AiForm`, `InteractionJsonCheck` | schema round trip, allowed submitted fields, validated result |

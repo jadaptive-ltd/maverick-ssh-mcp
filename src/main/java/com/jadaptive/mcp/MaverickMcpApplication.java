@@ -155,6 +155,9 @@ public class MaverickMcpApplication implements Callable<Integer> {
                 oauthDirectory,
                 updateChecksEnabled)) {
             runtime.setPersistentStateDirectory(persistentDirectory);
+            ManagedSecrets managedSecrets = AuthHsmConfiguration.openManagedSecrets(
+                    System.getenv(), persistentDirectory);
+            if (managedSecrets != null) runtime.setManagedSecrets(managedSecrets);
 
             if (embeddedDestinationGate != null) {
                 runtime.setSshConnectionGate(embeddedDestinationGate);
