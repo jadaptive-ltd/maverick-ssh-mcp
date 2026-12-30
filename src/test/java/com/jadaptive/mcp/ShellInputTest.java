@@ -412,9 +412,8 @@ class ShellInputTest {
                         process.specification(Map.of()), process);
                 request.initial();
                 assertTrue(request.answer(request.interactiveChallenge().challengeId(), List.of(invalid)));
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-                while ("processing".equals(request.publicStatus().get("status"))
-                        && System.nanoTime() < deadline) Thread.sleep(10);
+                // The broker publishes failure before aborting the process. Wait for cleanup too.
+                process.await(3000);
                 assertEquals("failed", request.publicStatus().get("status"));
                 assertEquals(0, channel.bytes.size());
                 assertFalse(process.active());
