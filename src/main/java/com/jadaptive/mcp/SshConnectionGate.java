@@ -3,6 +3,7 @@ package com.jadaptive.mcp;
 /** Resolves an authorised SSH destination before the client opens a connection. */
 @FunctionalInterface
 public interface SshConnectionGate {
+    /** A null username asks for a unique saved identity. Never default to the OS user. */
     Target authorize(String host, Integer port, String username) throws ToolPermissionDenied;
 
     /** Recheck after authentication, before exposing the connection to a caller. */
@@ -27,7 +28,11 @@ public interface SshConnectionGate {
         }
     }
 
-    record Target(String host, int port, String password, String privateKey, String passphrase, Trust trust) {
+    record Target(String host, int port, String password, String privateKey, String passphrase, Trust trust,
+            String username) {
+        public Target(String host, int port, String password, String privateKey, String passphrase, Trust trust) {
+            this(host, port, password, privateKey, passphrase, trust, null);
+        }
         public Target(String host, int port, String password, String privateKey, String passphrase) {
             this(host, port, password, privateKey, passphrase, null);
         }

@@ -69,7 +69,7 @@ class LocalAccessCommandTest {
 
         for (SshConnectionGate gate : List.of(accounts, direct)) {
             mode.set(SshDestinationPolicy.OPEN);
-            assertEquals(new SshConnectionGate.Target("other.example.test", 22, null, null, null),
+            assertEquals(new SshConnectionGate.Target("other.example.test", 22, null, null, null, null, "operator"),
                     gate.authorize("other.example.test", null, "operator"));
             mode.set(SshDestinationPolicy.STRICT);
             assertEquals(2222, gate.authorize("remote", null, "deploy").port());

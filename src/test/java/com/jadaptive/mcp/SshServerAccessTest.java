@@ -21,6 +21,32 @@ class SshServerAccessTest {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void omittedUsernameSelectsExactlyOneGrantedAccount() throws Exception {
+        var mode = new AtomicReference<>(SshDestinationPolicy.OPEN);
+        var access = new SshServerAccess(new FileLocalAccessStore(directory.resolve("aliases")), mode::get);
+        var account = mapper.createObjectNode().put("alias", "jlabs").put("host", "lab.example.test")
+                .put("port", 2222).put("username", "Administrator");
+        access.add(account);
+        String grant = (String) access.list().getFirst().get("id");
+        assertEquals("Administrator", access.authorize("JLabs", null, null).username());
+        assertEquals(2222, access.authorize("jlabs", null, null).port());
+        assertEquals("Administrator", access.authorize("LAB.EXAMPLE.TEST.", 2222, null).username());
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("unknown", null, null));
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("jlabs", 22, null));
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("jlabs", null, ""));
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("jlabs", null, null, Set.of()));
+        access.add(account.put("username", "operator"));
+        for (var policy : List.of(SshDestinationPolicy.OPEN, SshDestinationPolicy.STRICT)) {
+            mode.set(policy);
+            assertThrows(ToolPermissionDenied.class, () -> access.authorize("jlabs", null, null));
+            assertEquals("Administrator", access.authorize("jlabs", null, null, Set.of(grant)).username());
+            assertEquals("operator", access.authorize("jlabs", null, "operator").username());
+        }
+        mode.set(SshDestinationPolicy.LOCALHOST);
+        assertThrows(ToolPermissionDenied.class, () -> access.authorize("jlabs", null, null, Set.of(grant)));
+    }
+
+    @Test
     void editsCredentialsAndAliasWithoutRotatingGrant() throws Exception {
         var state = new CountingStore(new FileLocalAccessStore(directory.resolve("access")));
         var inventoryChecks = new AtomicInteger();
@@ -225,6 +251,12 @@ class SshServerAccessTest {
             public void authenticated(String host, int port, com.sshtools.client.SshClient client) {}
         });
 
+        String conflictingGrant = (String) configured.list().stream()
+                .filter(account -> "ssh.example.test".equals(account.get("alias")))
+                .findFirst().orElseThrow().get("id");
+        assertThrows(ToolPermissionDenied.class,
+                () -> access.authorize("ssh.example.test", null, null, Set.of(conflictingGrant)));
+        assertEquals("runner", access.authorize("ssh.example.test", 2222, null, Set.of(grant)).username());
         var trusted = access.authorize("FRIENDLY-NAME", null, "runner");
         assertEquals("ssh.example.test.", trusted.host());
         assertEquals(2222, trusted.port());

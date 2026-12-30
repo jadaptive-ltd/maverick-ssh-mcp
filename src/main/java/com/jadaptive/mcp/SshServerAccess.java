@@ -242,16 +242,48 @@ public final class SshServerAccess implements SshConnectionGate {
 
     public synchronized Target authorize(String alias, Integer port, String username, java.util.Set<String> grants)
             throws ToolPermissionDenied {
-        if (username == null || username.isBlank() || !username.equals(username.strip())) {
-            throw new ToolPermissionDenied("SSH username is required");
+        if (username != null && (username.isBlank() || !username.equals(username.strip()))) {
+            throw new ToolPermissionDenied("Invalid SSH username");
         }
-        var target = resolve(alias, port, username, grants);
-        if (inventory != null) {
-            inventory.check(target.host(), target.port(), username);
-            return new Target(target.host(), target.port(), target.password(), target.privateKey(),
-                    target.passphrase(), inventory.trust(target.host(), target.port(), username));
+        var selected = policy.get();
+        var accounts = entries();
+        if (username == null) {
+            var saved = savedAccount(accounts, selected, alias, port, grants);
+            username = saved.path("username").asText();
+            port = saved.path("port").asInt();
+            // A literal endpoint wins in OPEN even when that account is outside the caller's grants.
+            // Never let inference redirect a permitted alias to a different account.
+            if (selected == SshDestinationPolicy.OPEN) {
+                for (JsonNode entry : accounts) {
+                    if (entry != saved && sameIdentity(entry, alias, port, username))
+                        throw new ToolPermissionDenied("Ambiguous SSH destination. Specify the saved hostname and username.");
+                }
+            }
         }
-        return target;
+        Target target = resolve(accounts, selected, alias, port, username, grants);
+        if (inventory != null) inventory.check(target.host(), target.port(), username);
+        return new Target(target.host(), target.port(), target.password(), target.privateKey(),
+                target.passphrase(), inventory == null ? null : inventory.trust(target.host(), target.port(), username),
+                username);
+    }
+
+    private static JsonNode savedAccount(ArrayNode accounts, SshDestinationPolicy selected, String alias,
+            Integer port, java.util.Set<String> grants) throws ToolPermissionDenied {
+        JsonNode match = null;
+        for (JsonNode entry : accounts) {
+            boolean named = entry.path("alias").asText().equalsIgnoreCase(alias)
+                    && (port == null || port == entry.path("port").asInt());
+            boolean literal = selected == SshDestinationPolicy.OPEN
+                    && entry.path("port").asInt() == (port == null ? 22 : port)
+                    && normalizedHost(alias).equals(normalizedHost(entry.path("host").asText()));
+            if (!named && !literal) continue;
+            if (grants != null && !grants.contains(grantId(entry))) continue;
+            if (match != null) throw new ToolPermissionDenied("Multiple SSH accounts match. Specify username.");
+            match = entry;
+        }
+        if (match == null || match.path("username").asText().isBlank()) throw new ToolPermissionDenied(
+                "No matching saved SSH account. Check the alias or specify username for a permitted host.");
+        return match;
     }
 
     public synchronized void discover(String host, int port, String username) throws Exception {
@@ -295,15 +327,14 @@ public final class SshServerAccess implements SshConnectionGate {
         }
     }
 
-    private Target resolve(String alias, Integer port, String username, java.util.Set<String> grants)
-            throws ToolPermissionDenied {
-        SshDestinationPolicy selected = policy.get();
+    private Target resolve(ArrayNode accounts, SshDestinationPolicy selected, String alias, Integer port,
+            String username, java.util.Set<String> grants) throws ToolPermissionDenied {
         if (selected == SshDestinationPolicy.OPEN) {
             int endpointPort = port == null ? 22 : port;
             // A saved literal account takes precedence over a conflicting alias.
             // Resolve before checking grants so every caller gets the same destination.
             JsonNode named = null;
-            for (JsonNode entry : entries()) {
+            for (JsonNode entry : accounts) {
                 if (sameIdentity(entry, alias, endpointPort, username)) {
                     return openTarget(alias, endpointPort, entry, grants);
                 }
@@ -322,7 +353,7 @@ public final class SshServerAccess implements SshConnectionGate {
             }
             return target(alias, endpointPort, null);
         }
-        for (JsonNode entry : entries()) {
+        for (JsonNode entry : accounts) {
             if (grants != null && !grants.contains(grantId(entry))) continue;
             if (!entry.path("alias").asText().equalsIgnoreCase(alias)
                     || !entry.path("username").asText().equals(username)) continue;

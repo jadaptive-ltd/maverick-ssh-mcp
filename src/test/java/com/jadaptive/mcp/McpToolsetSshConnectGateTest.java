@@ -31,6 +31,25 @@ class McpToolsetSshConnectGateTest {
     Path tempDir;
 
     @Test
+    void parsesEndpointsWithoutConfusingIpv6OrChangingAnExplicitPort() {
+        for (String endpoint : java.util.List.of("box:2222", "[::1]:2222")) {
+            var args = new java.util.HashMap<String,Object>();
+            args.put("host", endpoint);
+            McpToolset.parseEndpoint(args);
+            assertEquals(endpoint.startsWith("[") ? "::1" : "box", args.get("host"));
+            assertEquals(2222, args.get("port"));
+        }
+        var ipv6 = new java.util.HashMap<String,Object>(Map.of("host", "2001:db8::1"));
+        McpToolset.parseEndpoint(ipv6);
+        assertEquals(Map.of("host", "2001:db8::1"), ipv6);
+        for (String bad : java.util.List.of("box:22", "box:0", "box:65536", "box:", "[::1]oops")) {
+            var args = new java.util.HashMap<String,Object>(Map.of("host", bad, "port", 2222));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> McpToolset.parseEndpoint(args));
+        }
+    }
+
+    @Test
     void connectionPolicyCanRequestSanitizedConfirmation() throws Exception {
         ToolGate gate = (tool, parameters) -> tool == StandardGatedTool.SSH_CONNECT
                 ? Optional.of("Confirmation required by connection policy.")
@@ -148,14 +167,25 @@ class McpToolsetSshConnectGateTest {
         try (var server = new SshServer("127.0.0.1", sshPort);
                 var runtime = new McpRuntime(new SshTeamsService(
                         SshTeamsDeviceStore.forPath(tempDir.resolve("direct-teams"))),
-                        new DumbToolGate(), McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", null)) {
+                        (tool, parameters) -> {
+                            if (tool == StandardGatedTool.SSH_CONNECT && "fixture".equals(parameters.get("host"))) {
+                                assertEquals("coder", parameters.get("username"));
+                                assertEquals(sshPort, parameters.get("port"));
+                                assertFalse(parameters.containsKey("password"));
+                            }
+                            return Optional.empty();
+                        }, McpRuntime.Mode.HTTP, "127.0.0.1", 0, "/mcp", null)) {
             server.addHostKey(key);
             server.addAuthenticator(new InMemoryPasswordAuthenticator()
                     .addUser("coder", "test-password".toCharArray()));
             server.start();
-            runtime.setSshConnectionGate((host, port, username) ->
-                    new SshConnectionGate.Target("127.0.0.1", sshPort,
-                            host.equals("fixture-bad") ? "wrong-password" : "test-password", null, null));
+            var accounts = new SshServerAccess(new FileLocalAccessStore(tempDir.resolve("accounts")));
+            var account = new tools.jackson.databind.ObjectMapper().createObjectNode()
+                    .put("alias", "fixture").put("host", "127.0.0.1").put("port", sshPort)
+                    .put("username", "coder").put("password", "test-password");
+            accounts.add(account);
+            accounts.add(account.put("alias", "fixture-bad").put("username", "other").put("password", "wrong"));
+            runtime.setSshConnectionGate(accounts);
             runtime.setSshAudit(new SshToolAudit.Listener() {
                 @Override
                 public void accept(SshToolAudit event) {
@@ -177,8 +207,11 @@ class McpToolsetSshConnectGateTest {
                     .builder("http://127.0.0.1:" + runtime.httpPort()).endpoint("/mcp").build();
             try (var client = McpClient.sync(transport).build()) {
                 client.initialize();
+                var connect = client.listTools().tools().stream()
+                        .filter(tool -> "ssh_connect".equals(tool.name())).findFirst().orElseThrow();
+                assertEquals(java.util.List.of("host"), connect.inputSchema().get("required"));
                 var connected = client.callTool(new McpSchema.CallToolRequest("ssh_connect",
-                        Map.of("host", "fixture", "username", "coder")));
+                        Map.of("host", "fixture")));
                 assertFalse(Boolean.TRUE.equals(connected.isError()), connected::toString);
                 @SuppressWarnings("unchecked")
                 var payload = (Map<String, Object>) connected.structuredContent();
@@ -186,7 +219,7 @@ class McpToolsetSshConnectGateTest {
                 var opened = events.stream().filter(event -> "ssh_connect".equals(event.event()))
                         .findFirst().orElseThrow();
                 assertEquals("Success", opened.status());
-                assertEquals("coder@fixture:22", opened.target());
+                assertEquals("coder@fixture:" + sshPort, opened.target());
                 assertEquals("Direct", opened.transport());
                 assertTrue(opened.context().startsWith("identifier: SSH-2.0-"));
                 assertEquals(6, opened.context().lines().count());
@@ -207,7 +240,7 @@ class McpToolsetSshConnectGateTest {
                 assertFalse(Boolean.TRUE.equals(closed.isError()), closed::toString);
 
                 var rejected = client.callTool(new McpSchema.CallToolRequest("ssh_connect",
-                        Map.of("host", "fixture-bad", "username", "coder")));
+                        Map.of("host", "fixture-bad", "username", "other")));
                 assertTrue(Boolean.TRUE.equals(rejected.isError()), rejected::toString);
                 assertEquals(2, events.stream().filter(event -> "ssh_connect".equals(event.event())).count());
                 assertEquals("Failed", events.stream()

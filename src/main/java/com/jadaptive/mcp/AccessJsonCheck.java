@@ -47,7 +47,8 @@ final class AccessJsonCheck {
                     && mapper.readTree(persisted).isArray(), "encrypted account representation");
             var openServers = new SshServerAccess(
                     new FileLocalAccessStore(root.resolve("access")), () -> SshDestinationPolicy.OPEN);
-            var byAlias = openServers.authorize("BUILD", null, "fixture");
+            var byAlias = openServers.authorize("BUILD", null, null);
+            require("fixture".equals(byAlias.username()), "Open saved username");
             require("ssh.example.invalid".equals(byAlias.host()) && byAlias.port() == 2222
                     && "synthetic-password".equals(byAlias.password()), "Open alias resolution");
             require(openServers.authorize("build", null, "fixture", java.util.Set.of()).password() == null,

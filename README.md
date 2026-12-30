@@ -335,8 +335,13 @@ To get started, follow the [Docker appliance installation instructions](https://
 
 ## SSH destination policy
 
-The default is **Open**. Supply a hostname, IP address or saved alias and the
-exact SSH username. Omit the port to use the configured alias port or 22 for
+When using saved accounts, call `ssh_connect` with just `{"host":"jlabs"}`.
+The server supplies the username and port for a unique permitted account.
+Include the exact username when an alias is shared.
+
+The default is **Open**. A raw hostname or IP address requires a username
+unless it matches one permitted saved account. Use `host` and `port` separately
+or supply `server.example:2222` or `[::1]:2222` as `host`. Omit the port to use the configured alias port or 22 for
 a raw host. A matching saved host, port and username take precedence over a
 conflicting alias. Direct tokens need an account grant to use stored credentials.
 Choose **Strict** to require a configured server alias and account, or
