@@ -42,6 +42,12 @@ public final class McpRuntime implements AutoCloseable {
         HTTP
     }
 
+    public synchronized McpRuntime setManagedSecrets(ManagedSecrets vault) {
+        ensureNotStarted();
+        managedSecrets = Objects.requireNonNull(vault);
+        return this;
+    }
+
     private final HandleRegistry registry = new HandleRegistry();
     private final SshTeamsService sshTeamService;
     private final ToolGate toolGate;
@@ -75,6 +81,7 @@ public final class McpRuntime implements AutoCloseable {
     static final String BRIDGE_CALLER = McpRuntime.class.getName() + ".caller";
     private ScopedMcpBearerTokens directTokens;
     private SshAuthenticationBroker authentication;
+    private ManagedSecrets managedSecrets;
     private AutoCloseable authManagement;
     private Path persistentStateDirectory;
 
@@ -392,13 +399,15 @@ public final class McpRuntime implements AutoCloseable {
     private McpSyncServer buildServer(McpServer.SyncSpecification<?> specification, HandleRegistry handles,
             SshConnectionGate gate, boolean scoped) {
         McpToolset.register(specification, handles, toolGate, sshTeamService, updateService,
-                debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, sshAudit, restrictedToolset && !scoped);
+                debugRequests, mode == Mode.STDIO, gate, scoped || restrictedToolset, authentication, managedSecrets,
+                sshAudit, restrictedToolset && !scoped);
         return specification
                 .serverInfo("maverick-mcp", updateService.currentVersion())
                 .instructions("Maverick Synergy MCP server. Default to shell_open and shell_exec. Reuse the shellHandle to retain working directory, environment and shell settings."
                         + " Read prompts and results using shell_process_read. If the command polls for external approval, share the public HTTPS link and provider user code in chat and poll shell_process_read. Do not request input or a dummy acknowledgement."
                         + " For non-secret structured questions use secure_relay_form. Form answers return to the AI. Never use this for credentials or authorisation."
-                        + " Only when the process needs a value typed back, use shell_process_request_input on its handle. Put instructions and any sign-in URL in displayFields and show only the Secure Relay interaction link. Never expose tokens, private links or secrets. Never ask for secrets in chat or send the user to a terminal when Relay can handle the prompt."
+                        + " For managed credentials use ssh_secret_list and ssh_secret_create, then pass secrets as environment-name to stored-name mappings on shell_exec."
+                        + " Use shell_process_inject_secret for stored input on a waiting process. For fresh input use shell_process_request_input on its handle. Put instructions and any sign-in URL in displayFields and show only the Secure Relay interaction link. Never expose tokens, private links or secrets. Never ask for secrets in chat or send the user to a terminal when Relay can handle the prompt."
                         + " Use shell_execute_and_output only for a blocking non-interactive command. Use ssh_exec only when isolation from the persistent shell is specifically required."
                         + " Open additional shells for independent environments or concurrent work. Use shell_close when finished."
                         + " Use sftp_open with an sshHandle before calling tools that require an sftpHandle."

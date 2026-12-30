@@ -98,13 +98,14 @@ final class McpToolset {
             SshTeamsService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication) {
         register(spec, registry, toolGate, sshTeamService, updateService, debugRequests, stdioMode,
-                sshConnectionGate, scoped, authentication, null, false);
+                sshConnectionGate, scoped, authentication, null, null, false);
     }
 
     @SuppressWarnings("unused")
 	static void register(McpServer.SyncSpecification<?> spec, HandleRegistry registry, ToolGate toolGate,
 			SshTeamsService sshTeamService, UpdateService updateService, boolean debugRequests, boolean stdioMode,
             SshConnectionGate sshConnectionGate, boolean scoped, SshAuthenticationBroker authentication,
+            ManagedSecrets managedSecrets,
             java.util.function.Consumer<SshToolAudit> audit, boolean bridge) {
         McpToolsetHelpers.debugRequests = debugRequests;
         McpToolsetHelpers.stdioMode = stdioMode;
@@ -188,6 +189,29 @@ final class McpToolset {
                         "\"type\":\"object\",\"required\":[\"sshHandle\"],\"properties\":{\"sshHandle\":{\"description\":\"SSH session handle returned by ssh_connect.\",\"type\":\"string\"}}" +
                         "}"),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> sshStatus(args, registry)));
+
+        spec.toolCall(tool("ssh_secret_list", "List available secret names and descriptions for this connection. Account settings override node-wide settings. Values are never returned.",
+                """
+                {"type":"object","required":["sshHandle"],"additionalProperties":false,"properties":{"sshHandle":{"description":"Live SSH handle for the authorised account.","type":"string"}}}
+                """),
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
+                        args -> managedSecretList(managedSecrets, registry, args)));
+
+        spec.toolCall(tool("ssh_secret_create", "Create a credential via Secure Relay. Never request values in chat. Approval is required for every use. Show interactionUrl and poll ssh_operation_status.",
+                """
+                {"type":"object","required":["sshHandle","name"],"additionalProperties":false,"properties":{"sshHandle":{"description":"Live SSH handle for the authorised account.","type":"string"},"name":{"description":"Stored credential name. Never provide a value here.","type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"scope":{"description":"Account by default. Global applies to all SSH accounts on this node.","type":"string","enum":["account","global"],"default":"account"},"description":{"description":"Non-sensitive purpose shown in discovery.","type":"string","maxLength":512}}}
+                """),
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
+                        args -> managedSecretOperation(() -> ManagedSecretTools.create(
+                                managedSecrets, authentication, registry, ownerOf(exchange), requester(exchange), args))));
+
+        spec.toolCall(tool("ssh_secret_delete", "Delete a stored credential after human confirmation in Secure Relay. Show interactionUrl and poll ssh_operation_status.",
+                """
+                {"type":"object","required":["sshHandle","name"],"additionalProperties":false,"properties":{"sshHandle":{"description":"Live SSH handle for the authorised account.","type":"string"},"name":{"description":"Stored credential name. Never provide a value here.","type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},"scope":{"description":"Account by default. Global applies to all SSH accounts on this node.","type":"string","enum":["account","global"],"default":"account"}}}
+                """),
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
+                        args -> managedSecretOperation(() -> ManagedSecretTools.delete(
+                                managedSecrets, authentication, registry, ownerOf(exchange), requester(exchange), args))));
 
         spec.toolCall(tool("ssh_exec",
                 "Use only for a command that specifically requires an isolated, stateless SSH exec channel. Default to shell_open and shell_exec instead, even for a single command. ssh_exec has no process handle, Secure Relay, interactive input or persistent working directory. Commands may modify or delete data.",
@@ -281,27 +305,31 @@ final class McpToolset {
 
         spec.toolCall(tool("shell_exec", "Default way to run commands. Reuse the existing shellHandle and its working directory and environment. Read the returned processHandle with shell_process_read. If the command polls for external approval, show the public HTTPS link and user-facing device code in chat, poll shell_process_read and check exit status. Never expose credentials or private links. Only use shell_process_request_input when a value must be typed into that process. No advance selection or restart is needed. Use shell_process_write only for non-sensitive automation. Never include credentials in commands. Commands may modify or delete data.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Secure input requires a display-safe single-line command of at most 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secrets":{"description":"Optional exact environment mapping from safe ENV_NAME to managed secretName. Values are installed only for this command and never returned to MCP.","type":"object","minProperties":1,"maxProperties":16,"additionalProperties":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, managedSecrets,
+                        ownerOf(exchange), requester(exchange), "shell_exec")));
 
         spec.toolCall(tool("shell_execute_and_output", "Execute a command in an existing persistent shell and return its output and exit code. Use only for known non-interactive commands when a blocking wait is wanted. Otherwise prefer shell_exec. The command inherits the shell's working directory and environment. If the wait timeout expires, monitor the returned processHandle using shell_process_read. Commands can modify or delete remote data. Never include secrets.",
                 """
-                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"timeoutMs":{"description":"Milliseconds to wait for completion before returning a processHandle; defaults to 30000.","type":"integer","minimum":1,"maximum":60000},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
+                {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"secrets":{"description":"Optional exact environment mapping from safe ENV_NAME to managed secretName. Values are installed only for this command and never returned to MCP.","type":"object","minProperties":1,"maxProperties":16,"additionalProperties":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"timeoutMs":{"description":"Milliseconds to wait for completion before returning a processHandle; defaults to 30000.","type":"integer","minimum":1,"maximum":60000},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_execute_and_output")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, managedSecrets,
+                        ownerOf(exchange), requester(exchange), "shell_execute_and_output")));
 
         spec.toolCall(tool("shell_exec_with_password_prompt", "Run the complete command, for example sudo systemctl restart nginx, or a PowerShell script that prompts in the terminal. Use the returned processHandle to read output. Complete any password request through the authentication provider. Poll the returned pollTool with operationId. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm the command when required by policy.","type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_exec_with_password_prompt")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, managedSecrets,
+                        ownerOf(exchange), requester(exchange), "shell_exec_with_password_prompt")));
 
         spec.toolCall(tool("shell_open_child", "Run the complete command, for example su - deploy, to open a nested shell. Complete any password prompt through the authentication provider. Poll the returned pollTool with operationId and use the resulting child shellHandle. Commands can modify or delete remote data. Never include secrets.",
                 """
                 {"type":"object","required":["shellHandle","cmd"],"additionalProperties":false,"properties":{"shellHandle":{"description":"Managed SSH shell handle returned by shell_open or shell_open_child.","type":"string"},"cmd":{"description":"Command to run in the shell. Exclude credentials and authentication codes. Limited to 4096 Unicode code points; upload longer scripts with SFTP and run them by path.","type":"string"},"passwordPrompt":{"type":"string","description":"Prompt matching pattern only. Never supply a password."},"confirm":{"description":"Explicitly confirm opening the child shell when required by policy.","type":"boolean"}}}
                 """),
-                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, ownerOf(exchange), "shell_open_child")));
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> startManagedCommand(args, registry, authentication, managedSecrets,
+                        ownerOf(exchange), requester(exchange), "shell_open_child")));
 
         spec.toolCall(tool("shell_process_read", "Read the next available output from a processHandle. Continue until outputDrained is true.",
                 """
@@ -331,6 +359,19 @@ final class McpToolset {
                 {"type":"object","required":["processHandle","data"],"additionalProperties":false,"properties":{"processHandle":{"description":"Handle of the process started by shell_exec, shell_exec_with_password_prompt or shell_execute_and_output.","type":"string"},"data":{"description":"Non-secret single line of text to send to the running process.","type":"string"},"appendNewline":{"description":"Send a newline after the input, which may submit it immediately.","type":"boolean","default":true},"confirm":{"description":"Explicitly confirm writing process input when required by policy.","type":"boolean"}}}
                 """),
                 (exchange, request) -> runGated(toolGate, registry, exchange, audit, request, args -> shellProcess(args, registry, "shell_process_write")));
+
+        spec.toolCall(tool("shell_process_inject_secret", "Inject a managed secret into an eligible running process through Secure Relay-style secure delivery. Reuses secure-input command restrictions, owner checks and exact output redaction. ASK policy always requires independent human approval.",
+                """
+                {"type":"object","required":["processHandle","name"],"additionalProperties":false,"properties":{
+                  "processHandle":{"description":"Handle of the live process accepting secure input.","type":"string"},
+                  "name":{"description":"Managed secret name resolved for the trusted SSH account.","type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+                  "eol":{"description":"Line ending appended after delivery; defaults to LF.","type":"string","enum":["NONE","LF","CR","CRLF"],"default":"LF"}
+                }}
+                """),
+                (exchange, request) -> runGated(toolGate, registry, exchange, audit, request,
+                        args -> managedSecretOperation(() -> ManagedSecretTools.inject(
+                                managedSecrets, authentication, registry, ownerOf(exchange),
+                                requester(exchange), args))));
 
         spec.toolCall(tool("shell_process_status", "Inspect a processHandle without consuming output. Reports whether it is running, awaiting authentication, or exited.",
                 """
@@ -1286,8 +1327,35 @@ final class McpToolset {
         }
     }
 
-    private static McpSchema.CallToolResult startManagedCommand(Map<String, Object> args, HandleRegistry registry,
-            SshAuthenticationBroker broker, String owner, String operation) {
+    private static McpSchema.CallToolResult managedSecretList(ManagedSecrets vault, HandleRegistry registry,
+            Map<String, Object> args) {
+        try {
+            return ok(ManagedSecretTools.list(vault, registry, args));
+        } catch (Exception failure) {
+            return error(ManagedSecretTools.UNAVAILABLE);
+        }
+    }
+
+    @FunctionalInterface
+    private interface ManagedSecretOperation {
+        SshAuthenticationBroker.Request start() throws Exception;
+    }
+
+    private static McpSchema.CallToolResult managedSecretOperation(ManagedSecretOperation operation) {
+        try {
+            var request = operation.start();
+            return ok(request.initialSnapshot());
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            return error("Managed secret operation was interrupted.");
+        } catch (Exception failure) {
+            return error("Managed secret operation is unavailable or could not be completed.");
+        }
+    }
+
+    static McpSchema.CallToolResult startManagedCommand(Map<String, Object> args, HandleRegistry registry,
+            SshAuthenticationBroker broker, ManagedSecrets managedSecrets, String owner,
+            InteractionProvider.Requester requester, String operation) {
         String handle = stringArg(args, "shellHandle", true);
         String command = stringArg(args, "cmd", true);
         String pattern = stringArg(args, "passwordPrompt", false);
@@ -1311,8 +1379,22 @@ final class McpToolset {
         if ((child || withPassword) && (broker == null || ssh == null || context.identity() == null)) {
             return error("A verified SSH connection and local interaction provider are required.");
         }
-        if (operation.equals("shell_exec") && !Set.of("shellHandle", "cmd", "confirm").containsAll(args.keySet()))
+        if (operation.equals("shell_exec")
+                && !Set.of("shellHandle", "cmd", "secrets", "confirm").containsAll(args.keySet()))
             return error("Use shell_exec with shellHandle and cmd, then shell_process_request_input if needed.");
+        if (args.containsKey("secrets") && !Set.of("shell_exec", "shell_execute_and_output").contains(operation))
+            return error("Managed secret environments are unavailable for this shell operation.");
+        if (args.containsKey("secrets") && (!ShellInput.displayable(command)
+                || !Set.of("shellHandle", "cmd", "secrets", "timeoutMs", "confirm").containsAll(args.keySet())))
+            return error("Managed secrets require a display-safe single-line command and supported fields.");
+        ManagedSecretTools.Selection selection;
+        try {
+            selection = ManagedSecretTools.selection(managedSecrets, context, args);
+        } catch (Exception failure) {
+            return error("Managed secret selection is invalid, unavailable, disabled or denied.");
+        }
+        if (selection != null && (broker == null && selection.ask() || ssh == null || !ssh.isAuthenticated()))
+            return error("Managed secret use requires a verified SSH session and interaction provider.");
         Runnable release = registry.reserveElevation(terminal);
         Runnable close = () -> {
             try { registry.closeShell(terminal); } finally { release.run(); }
@@ -1327,9 +1409,48 @@ final class McpToolset {
         }
         try {
             if (!child && !withPassword) {
-                process.startCommand(shell.executeCommand(command, false, false), command, close);
-                if (blocking) process.await(timeout);
-                return ok(process.view(processHandle, blocking && !process.active() ? 65_536 : 0));
+                if (selection != null && selection.ask()) {
+                    var selected = selection;
+                    var request = broker.startManagedSecret(owner, context.targetHost(), context.targetPort(),
+                            context.identity(), ssh.getConnection().getHostKey().getFingerprint(),
+                            () -> failPendingManagedProcess(process, close), requester, interaction -> {
+                                if (!"APPROVE".equals(interaction.request("managed-secret-use",
+                                        List.of(ManagedSecretTools.approvalText(context, command,
+                                                selected.bindings()))).getFirst()))
+                                    throw new IllegalArgumentException("Managed secret use was not approved");
+                                return () -> {
+                                    try {
+                                        if (!ManagedSecretTools.unchanged(selected))
+                                            throw new IllegalStateException();
+                                        var environment = installManagedSecretEnvironment(ssh, shell, selected.values());
+                                        process.startCommand(shell.executeCommand(command, false, false),
+                                                command, close, selected.values().values(), environment);
+                                        return Map.of("processHandle", processHandle);
+                                    } catch (Exception failure) {
+                                        throw new IllegalStateException("Managed command failed to start");
+                                    }
+                                };
+                            });
+                    process.approval(request);
+                    var response = new LinkedHashMap<String, Object>(request.initialSnapshot());
+                    response.put("processHandle", processHandle);
+                    return ok(response);
+                }
+                AutoCloseable environment = null;
+                try {
+                    if (selection != null) {
+                        if (!ManagedSecretTools.unchanged(selection))
+                            throw new IllegalStateException("Managed secret changed before use");
+                        environment = installManagedSecretEnvironment(ssh, shell, selection.values());
+                    }
+                    process.startCommand(shell.executeCommand(command, false, false), command, close,
+                            selection == null ? List.of() : selection.values().values(), environment);
+                    if (blocking) process.await(timeout);
+                    return ok(process.view(processHandle, blocking && !process.active() ? 65_536 : 0));
+                } catch (Exception failure) {
+                    closeManagedSecretEnvironment(environment);
+                    throw failure;
+                }
             }
             var attached = new java.util.concurrent.atomic.AtomicBoolean();
             var request = broker.startShellWithResult(owner, ssh.getHost(), ssh.getPort(), context.identity(),
@@ -1379,7 +1500,27 @@ final class McpToolset {
             return error("The child shell request was interrupted.");
         } catch (Exception failure) {
             close.run();
+            if (process != null && process.active()) process.finish("failed", null);
             return error("Could not run the command on this shell.");
+        }
+    }
+
+    private static void failPendingManagedProcess(ManagedShellProcess process, Runnable close) {
+        close.run();
+        if (process.active()) process.finish("failed", null);
+    }
+
+    private static AutoCloseable installManagedSecretEnvironment(SshClient ssh, ExpectShell shell,
+            Map<String, String> values) throws Exception {
+        return ManagedSecretEnvironment.install(ssh, shell, values);
+    }
+
+    private static void closeManagedSecretEnvironment(AutoCloseable environment) {
+        if (environment == null) return;
+        try {
+            environment.close();
+        } catch (Exception ignored) {
+            // The terminal is closed by the caller after uncertain secret cleanup.
         }
     }
 
@@ -2360,6 +2501,11 @@ final class McpToolset {
                 "shell_open_child").contains(name)) {
             Object command = args.get(name.equals("ssh_exec") ? "command" : "cmd");
             return command instanceof String value ? CredentialRedactor.auditCommand(value) : "";
+        }
+        if (Set.of("ssh_secret_create", "ssh_secret_delete", "shell_process_inject_secret").contains(name)) {
+            Object reference = args.get("name");
+            if (!(reference instanceof String key) || !key.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")) return "";
+            return "Managed secret " + key + ("global".equals(args.get("scope")) ? " (global)" : "");
         }
         if (name.equals("sftp_file_open")) {
             return stringArg(args, "path", true) + " read=" + boolArg(args, "read", true)

@@ -19,6 +19,45 @@ final class AuthHsmConfiguration {
         return open(configuration, McpStorage.persistentDirectory());
     }
 
+    static ManagedSecrets openManagedSecrets(Map<String, String> configuration) throws IOException {
+        return openManagedSecrets(configuration, McpStorage.persistentDirectory());
+    }
+
+    static ManagedSecrets openManagedSecrets(Map<String, String> configuration, Path persistentDirectory)
+            throws IOException {
+        if (configuration.containsKey("MAVERICK_AUTH_VAULT_KEY_FILE")) {
+            throw new IOException("Replace the legacy authentication vault setting with MAVERICK_AUTH_HSM_PROVIDER");
+        }
+        String provider = configuration.getOrDefault(PREFIX + "PROVIDER", "auto").strip();
+        if (provider.equals("disabled")) return null;
+        Path state = persistentDirectory.resolve("managed-secrets");
+        if (provider.equals("auto")) {
+            try {
+                var backend = PlatformEncryptionProvider.currentPlatform().orElse(null);
+                return backend == null ? null : managedPlatform(state, backend);
+            } catch (IOException | RuntimeException | LinkageError failure) {
+                return null;
+            }
+        }
+        var platformBackend = switch (provider) {
+            case "keychain" -> PlatformEncryptionProvider.Backend.MAC_KEYCHAIN;
+            case "dpapi" -> PlatformEncryptionProvider.Backend.WINDOWS_DPAPI;
+            case "secret-service" -> PlatformEncryptionProvider.Backend.LINUX_SECRET_SERVICE;
+            default -> null;
+        };
+        if (platformBackend != null) return managedPlatform(state, platformBackend);
+        if (Files.exists(state.resolve(".platform-provider"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("This managed secret vault uses a platform provider. Reopen it with the original provider.");
+        }
+        HsmEncryptionProvider encryption;
+        try {
+            encryption = provider.equals("software") ? software(configuration, persistentDirectory) : hardware(provider, configuration);
+        } catch (RuntimeException | LinkageError exception) {
+            throw new IOException("The configured secret HSM provider could not be initialized");
+        }
+        return new ManagedSecrets(state, encryption);
+    }
+
     static AuthCredentialVault open(Map<String, String> configuration, Path persistentDirectory) throws IOException {
         if (configuration.containsKey("MAVERICK_AUTH_VAULT_KEY_FILE")) {
             throw new IOException("Replace the legacy authentication vault setting with MAVERICK_AUTH_HSM_PROVIDER");
@@ -84,6 +123,44 @@ final class AuthHsmConfiguration {
             }
             var encryption = PlatformEncryptionProvider.open(backend, namespace, true);
             var vault = new AuthCredentialVault(state, encryption);
+            String binding = fingerprint + platformProbe(encryption, probe, true);
+            Path temp = AccessStateFiles.createOwnerOnlyTempFile(state, ".platform-provider-", ".tmp");
+            try {
+                Files.writeString(temp, binding);
+                Files.move(temp, marker, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+            return vault;
+        });
+    }
+
+    private static ManagedSecrets managedPlatform(Path state, PlatformEncryptionProvider.Backend backend)
+            throws IOException {
+        AccessStateFiles.createPrivateDirectory(state);
+        return FileLocalAccessStore.locked(state, () -> {
+            Path marker = state.resolve(".platform-provider");
+            boolean bound = Files.exists(marker, LinkOption.NOFOLLOW_LINKS);
+            String namespace = "maverick-ssh-mcp.managed-secrets." + hashPath(state);
+            String fingerprint = backend.name() + "\n" + namespace + "\n";
+            String probe = "maverick-managed-secrets:" + namespace;
+            if (bound) {
+                if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) || Files.size(marker) > 16384)
+                    throw new IOException("Invalid managed secret provider record");
+                AccessStateFiles.verifyOwnerOnly(marker);
+                String binding = Files.readString(marker);
+                if (!binding.startsWith(fingerprint)) throw new IOException("Managed secret provider changed");
+                var encryption = PlatformEncryptionProvider.open(backend, namespace, false);
+                if (!probe.equals(platformProbe(encryption, binding.substring(fingerprint.length()), false)))
+                    throw new IOException("Managed secret key changed");
+                return new ManagedSecrets(state, encryption);
+            }
+            try (var entries = Files.list(state)) {
+                if (entries.anyMatch(path -> path.getFileName().toString().matches("[a-f0-9]{64}")))
+                    throw new IOException("The existing managed secret vault requires its original HSM provider");
+            }
+            var encryption = PlatformEncryptionProvider.open(backend, namespace, true);
+            var vault = new ManagedSecrets(state, encryption);
             String binding = fingerprint + platformProbe(encryption, probe, true);
             Path temp = AccessStateFiles.createOwnerOnlyTempFile(state, ".platform-provider-", ".tmp");
             try {

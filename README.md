@@ -206,6 +206,7 @@ The table is derived from `src/main/java/com/jadaptive/mcp/McpToolset.java`. Act
 | SSH connections and operations | `ssh_connect`, `ssh_status`, `ssh_close`, `ssh_connect_complete`, `ssh_operation_status`, `ssh_operation_cancel` |
 | One-off commands | `ssh_exec` runs a stateless SSH exec request; shell state and working-directory changes do not carry to the next call |
 | Persistent shell | `shell_open`, `shell_status`, `shell_close`, `shell_exec`, `shell_execute_and_output`, password-prompt and child-shell flows, plus process read/write/status/cancel tools |
+| Managed secrets | `ssh_secret_list`, `ssh_secret_create`, `ssh_secret_delete`, and `shell_process_inject_secret`; `shell_exec` and `shell_execute_and_output` accept a `secrets` object mapping temporary environment names to managed names |
 | SFTP | Open/close a session; inspect and change directories; list/stat; create/remove/rename/link/chmod/chown; random-access file open/read/write/close |
 | Ephemeral SSH certificates | `sshteam_register`, `sshteam_status`, `sshteam_register_poll`, and `sshteam_revoke_device` in unscoped runtimes connected to [SSH Teams](https://jadaptive.com/sshteam) |
 | Version | `get_version` reports installed and cached available versions |
@@ -217,6 +218,56 @@ An MCP handle registry resource is available at `mcp://maverick/handles`.
 Command text passed to `ssh_exec` or any `shell_*` tool's `cmd` field is
 limited to 4,096 Unicode code points, inclusive. Upload longer commands as a
 script with SFTP and run the script by path.
+
+### Managed secrets
+
+Use an authenticated SSH handle with `ssh_secret_create`. Give it a name,
+description and scope (`account` by default or `global`). Enter the value in
+the masked Secure Relay prompt. Use `ssh_secret_list` on the same connection
+to see the effective entries. The standalone server uses the
+[configured encryption provider](docs/REFERENCE.md) and fails closed if
+secure storage is unavailable.
+
+For example, a script that reads `WP_APP_PASSWORD` from its environment
+can be invoked with this `shell_exec` request.
+
+```json
+{
+  "shellHandle": "<shell handle>",
+  "cmd": "python3 wordpress-review.py",
+  "secrets": {"WP_APP_PASSWORD": "WORDPRESS_LEEPAINTER"}
+}
+```
+
+The mapping is explicit. Mentioning a variable in command text alone does
+not grant access. Bash and Zsh require SFTP and a shared /tmp namespace.
+The client creates an empty private file, opens a descriptor in the existing
+shell, unlinks the file and verifies its removal before writing NUL-delimited
+values via SFTP. The shell reads data without sourcing a script. Cleanup
+restores earlier variables and their export flags, retaining working-directory
+changes. Run `scripts/test-managed-secrets-openssh.sh` as an unprivileged user
+with OpenSSH installed to exercise the disposable loopback fixture.
+
+For a waiting process use `shell_process_inject_secret` with `processHandle`,
+`name` and optional `eol` (default `LF`). It uses the existing secure input
+eligibility rules and accepts one line of up to 512 code points. Use
+`shell_process_request_input` for a fresh answer. Follow the returned
+`pollTool` for deferred operations, then read the process handle.
+
+Managed secret values are encrypted with the same configured HSM as SSH
+credentials, are never returned by MCP, and are not accepted in tool
+arguments. Creation and deletion use Secure Relay; global creation and every
+deletion require a separate human confirmation. Entries default to `ASK`,
+which requires an independent approval containing the exact command, trusted
+SSH target, and secret names before delivery. A disabled or `DENY`
+account-specific entry shadows a global entry. Environment names are strictly
+validated and dangerous shell, loader, SSH, Java, MCP, and Maverick names are
+reserved. Values are installed only for the command lifetime, output
+literal output redaction starts before streams are drained, and uncertain
+cleanup closes the terminal. Use trusted commands and hosts. Children can
+inherit variables and outlive the command. Output filtering cannot prevent
+a program from encoding, copying or transmitting a credential. Use
+`MAVERICK_INPUT_OUTPUT=suppress` to withhold process output during use.
 
 ExpectShell methods in `StandardGatedTool` are retained for compatibility, but the current `McpToolset` does not register `expect_*` tools. Older tool names or counts should not be used as current capability claims.
 

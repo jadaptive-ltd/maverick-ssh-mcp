@@ -97,7 +97,9 @@ class McpToolDescriptionsContractTest {
             try (McpSyncClient client = McpClient.sync(transport).build()) {
                 var instructions = client.initialize().instructions();
                 assertTrue(instructions.contains("polls for external approval"));
-                assertTrue(instructions.contains("value typed back"));
+                assertTrue(instructions.contains("For fresh input use shell_process_request_input"));
+                assertTrue(instructions.contains("shell_process_inject_secret"));
+                assertTrue(instructions.contains("ssh_secret_create"));
                 List<McpSchema.Tool> tools = client.listTools().tools();
                 assertFalse(tools.isEmpty());
 

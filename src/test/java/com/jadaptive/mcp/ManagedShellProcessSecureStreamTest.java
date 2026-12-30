@@ -40,6 +40,8 @@ class ManagedShellProcessSecureStreamTest {
                 visible.append(view.get("output"));
                 if (Boolean.TRUE.equals(view.get("outputDrained"))) break;
             }
+
+
             assertTrue(visible.toString().contains("DB_PASSWORD=[redacted]\nOK"));
             assertFalse(visible.toString().contains("fixtureValue"));
         } finally {
@@ -338,6 +340,23 @@ class ManagedShellProcessSecureStreamTest {
             int count = super.read(buffer, offset, length);
             if (count == -1) eof.countDown();
             return count;
+        }
+    }
+    @Test void redactsEnvironmentSecretsBeforeTheFirstOutputRead() throws Exception {
+        var channel = new Channel();
+        var process = new ManagedShellProcess("shell", "terminal", () -> {});
+        try {
+            process.startStreams(channel, "fixture", ShellInput.OutputPolicy.REDACT,
+                    List.of("environment-private-value"));
+            channel.echo.write("TOKEN=environment-private-value\n"
+                    .getBytes(StandardCharsets.UTF_8));
+            channel.close();
+            process.await(3000);
+            String output = process.view("process", 65_536).get("output").toString();
+            assertEquals("TOKEN=[redacted]\n", output);
+            assertFalse(output.contains("environment-private-value"));
+        } finally {
+            channel.close();
         }
     }
 }
