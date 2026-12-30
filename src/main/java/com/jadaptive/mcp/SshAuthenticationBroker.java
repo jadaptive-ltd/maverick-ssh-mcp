@@ -16,6 +16,9 @@ import java.nio.channels.InterruptedByTimeoutException;
 import java.util.concurrent.*;
 
 final class SshAuthenticationBroker implements AutoCloseable {
+    static final List<String> REVIEW_CHOICES = List.of("allow","block",
+            "allow_ssh_account","allow_node","allow_global","block_ssh_account","block_node","block_global");
+
     interface Interaction {
         List<String> request(String method, List<String> prompts) throws Exception;
         void verifiedHost(String fingerprint);
@@ -581,8 +584,7 @@ final class SshAuthenticationBroker implements AutoCloseable {
                         || (save && (vault == null || pendingCredential == null))) return false;
                 if (method.startsWith("ci-") && (remember || save || values.size()!=1 ||
                         !(switch (method) {
-                            case "ci-review" -> List.of("allow","block","allow_save","block_save");
-                            case "ci-allow","ci-block" -> List.of("once","global","node","ssh_account");
+                            case "ci-review" -> REVIEW_CHOICES;
                             default -> List.of();
                         }).contains(values.getFirst()))) return false;
                 var choices = hostKeyChoices(method);

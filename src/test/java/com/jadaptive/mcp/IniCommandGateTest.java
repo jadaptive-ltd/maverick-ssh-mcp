@@ -112,7 +112,7 @@ class IniCommandGateTest {
     }
 
     @Test
-    void reviewRequiresSeparateChallengesAndExecutesOnce() throws Exception {
+    void scopedReviewConsumesExactlyOneChallenge() throws Exception {
         try (var broker = new SshAuthenticationBroker(java.time.Duration.ofSeconds(10))) {
             broker.setInteractionProvider(new InteractionProvider() {
                 public String name(){return "relay";}
@@ -121,8 +121,7 @@ class IniCommandGateTest {
             });
             var count=new java.util.concurrent.atomic.AtomicInteger();
             var req=broker.startShellWithResult("bridge:prf_"+"a".repeat(64),"host",22,"user","fp",null,i->{
-                if(!i.request("ci-review",List.of("cmd")).equals(List.of("allow_save"))) throw new IllegalStateException();
-                if(!i.request("ci-allow",List.of("cmd")).equals(List.of("node"))) throw new IllegalStateException();
+                if(!i.request("ci-review",List.of("cmd")).equals(List.of("block_ssh_account"))) throw new IllegalStateException();
                 return ()->Map.of("count",count.incrementAndGet());
             });
             assertEquals("authentication_required",req.initial().get("status"));
@@ -130,14 +129,9 @@ class IniCommandGateTest {
             var first=provider.find(req.id).orElseThrow().challengeId();
             var once=InteractionProvider.Retention.ONCE;
             assertFalse(provider.respond(req.id,first,Map.of("field-0","node"),once));
-            assertTrue(provider.respond(req.id,first,Map.of("field-0","allow_save"),once));
-            assertEquals("additional_interaction_required",req.initial().get("status"));
-            assertEquals(0,count.get());
-            var second=provider.find(req.id).orElseThrow().challengeId();
-            assertFalse(provider.respond(req.id,first,Map.of("field-0","node"),once));
-            assertTrue(provider.respond(req.id,second,Map.of("field-0","node"),once));
+            assertTrue(provider.respond(req.id,first,Map.of("field-0","block_ssh_account"),once));
             assertEquals("authenticated",req.initial().get("status"));
-            assertFalse(provider.respond(req.id,second,Map.of("field-0","node"),once));
+            assertFalse(provider.respond(req.id,first,Map.of("field-0","allow_global"),once));
             assertEquals(1,count.get());
         }
     }

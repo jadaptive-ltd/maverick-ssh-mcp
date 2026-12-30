@@ -2463,14 +2463,11 @@ final class McpToolset {
                     ssh.getConnection().getHostKey().getFingerprint(),null,requester,interaction -> {
                 String details="Tool: "+name+"\nPrivilege chain: "+context.privilegeChain()+"\n"+review.prompt;
                 String answer=interaction.request("ci-review",List.of(details)).getFirst();
-                if (!Set.of("allow","block","allow_save","block_save").contains(answer))
+                if (!SshAuthenticationBroker.REVIEW_CHOICES.contains(answer))
                     throw new IllegalArgumentException();
                 boolean allow=answer.startsWith("allow");
-                String choice=answer.endsWith("_save")
-                        ? interaction.request(allow?"ci-allow":"ci-block",List.of(details)).getFirst() : "once";
-                if (!Set.of("once","global","node","ssh_account").contains(choice))
-                    throw new IllegalArgumentException();
-                String scope="once".equals(choice)?null:choice.toUpperCase(java.util.Locale.ROOT);
+                String scope=answer.contains("_")
+                        ? answer.substring(answer.indexOf('_')+1).toUpperCase(java.util.Locale.ROOT) : null;
                 return () -> registry.inSession(owner, () -> {
                     java.util.function.Supplier<McpSchema.CallToolResult> run=() -> {
                         if (!registry.handlesBelongTo(args,owner) || registry.executionContext(args).filter(context::equals).isEmpty()
